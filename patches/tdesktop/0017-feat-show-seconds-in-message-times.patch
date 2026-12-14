@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 27 Sep 2026 04:09:25 +0300
+Subject: [PATCH] feat: show seconds in message times
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../history/view/history_view_bottom_info.cpp |   7 +-
+ .../history/view/history_view_element.cpp     |   3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   5 +
+ Telegram/SourceFiles/tele/tele_ignored.cpp    |  19 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  21 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ Telegram/SourceFiles/tele/tele_time.cpp       | 111 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_time.h         |  15 +++
+ 9 files changed, 182 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_time.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_time.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 0066d6ec0fd444851f493ed399f353814ef8abb7..14446ea299f858c25a230e5eedc3d17d47c1d2c6 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2925,6 +2925,8 @@ PRIVATE
+     tele/tele_peer_id.h
+     tele/tele_shortcuts.cpp
+     tele/tele_shortcuts.h
++    tele/tele_time.cpp
++    tele/tele_time.h
+     tele/tele_title.cpp
+     tele/tele_title.h
+     tele/tele_updater.cpp
+diff --git a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+index dfdeeb551c00e913fc6c12fb674e65a597467ab5..fe24f043816b1b6414b33d2f51225338fe9ddae1 100644
+--- a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "lottie/lottie_icon.h"
+ #include "main/main_session.h"
++#include "tele/tele_time.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/chat/message_bubble.h"
+ #include "ui/effects/reaction_fly_animation.h"
+@@ -72,7 +73,7 @@ namespace {
+ 
+ [[nodiscard]] QString FormatEditedDate(QDateTime sent, QDateTime edited) {
+ 	const auto today = QDateTime::currentDateTime().date();
+-	const auto time = QLocale().toString(edited.time(), QLocale::ShortFormat);
++	const auto time = Tele::FormatMessageTime(edited.time());
+ 	if (sent.date() == today && edited.date() == today) {
+ 		return tr::lng_edited_at(tr::now, lt_time, time);
+ 	}
+@@ -510,8 +511,8 @@ void BottomInfo::layoutDateText() {
+ 		? FormatEditedDate(_data.date, _data.editedDate)
+ 		: edited + ((_data.flags
+ 			& (Data::Flag::ForwardedDate | Data::Flag::FullDate))
+-		? Ui::FormatDateTimeSavedFrom(_data.date)
+-		: QLocale().toString(_data.date.time(), QLocale::ShortFormat));
++		? Tele::FormatMessageSavedFromDate(_data.date)
++		: Tele::FormatMessageTime(_data.date.time()));
+ 	const auto afterAuthor = prefix + date;
+ 	const auto afterAuthorWidth = st::msgDateFont->width(afterAuthor);
+ 	const auto authorWidth = st::msgDateFont->width(author);
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index 83fc451365762aea50f85cd27a09c4226817127b..dee41ecabf80e3fadb84fdfe63c89bf34e817924 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -62,6 +62,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "payments/payments_reaction_process.h" // TryAddingPaidReaction.
+ #include "spellcheck/spellcheck_highlight_syntax.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_time.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/chat/torn_edge.h"
+ #include "ui/effects/glare.h"
+@@ -2279,7 +2280,7 @@ void Element::validateText() {
+ 		const auto &customLinks = contextDependentText.text.empty()
+ 			? _textItem->customTextLinks()
+ 			: contextDependentText.links;
+-		setTextWithLinks(markedText, customLinks);
++		setTextWithLinks(Tele::WithServiceTime(item, markedText), customLinks);
+ 
+ 		if (const auto done = item->Get<HistoryServiceTodoCompletions>()) {
+ 			if (!done->completed.empty() && !done->incompleted.empty()) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 5c432ffed51471aa72113fa6b028755a77252afb..2e858a9acceed6d41e8ec651153d56ff4b9edc4c 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -628,6 +628,11 @@ void TeleSection::setupContent() {
+ 	Ui::AddSkip(content);
+ 	Ui::AddDivider(content);
+ 	Ui::AddSkip(content);
++	Ui::AddSubsectionTitle(content, rpl::single(u"Messages"_q));
++	AddOptionToggle(content, controller(), ::Tele::kOptionMessageSeconds);
++	Ui::AddSkip(content);
++	Ui::AddDivider(content);
++	Ui::AddSkip(content);
+ 	Ui::AddSubsectionTitle(content, rpl::single(u"Gifts"_q));
+ 	AddOptionToggle(content, controller(), ::Tele::kOptionShowGiftIds);
+ 	Ui::AddSkip(content);
+diff --git a/Telegram/SourceFiles/tele/tele_ignored.cpp b/Telegram/SourceFiles/tele/tele_ignored.cpp
+index 4e4a5d5e1847399fc90bbf528b3f4093b5b0f627..1c65bb7d6b4cd92c188cfad71962088ab3fcacd5 100644
+--- a/Telegram/SourceFiles/tele/tele_ignored.cpp
++++ b/Telegram/SourceFiles/tele/tele_ignored.cpp
+@@ -94,6 +94,20 @@ void Refresh(const State &state, const base::flat_set<Key> &changed) {
+ 	}
+ }
+ 
++void RefreshData(const State &state) {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	for (const auto &view : state.views) {
++		items.emplace(view->data());
++	}
++	for (const auto &item : items) {
++		const auto owner = &item->history()->owner();
++		if (item->isService()) {
++			owner->requestItemTextRefresh(item);
++		}
++		owner->notifyItemDataChange(item);
++	}
++}
++
+ State::State() {
+ 	IgnoredListValue(
+ 	) | rpl::on_next([=](const QString &value) {
+@@ -118,6 +132,11 @@ State::State() {
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+ 		Refresh(*this, keys);
+ 	}, lifetime);
++
++	MessageSecondsValue(
++	) | rpl::skip(1) | rpl::on_next([=] {
++		RefreshData(*this);
++	}, lifetime);
+ }
+ 
+ [[nodiscard]] bool Applies(Context context) {
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 76c4449d77364d4693adc1a799caac8c2cdd535e..67cbb84d79e85c0f8554ae75c47a849154f347fa 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -15,6 +15,7 @@ const char kOptionPeerIdsWithoutSpaces[] = "tele-peer-ids-without-spaces";
+ const char kOptionBotApiPeerIds[] = "tele-bot-api-peer-ids";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionIgnoredUsers[] = "tele-ignored-users";
++const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionServerUrl[] = "tele-server-url";
+ const char kOptionTitleTemplate[] = "tele-title";
+ 
+@@ -105,6 +106,12 @@ base::options::option<QString> IgnoredUsersOption({
+ 		"Right-click a userpic in a group to ignore someone.",
+ });
+ 
++base::options::toggle MessageSecondsOption({
++	.id = kOptionMessageSeconds,
++	.name = "Show seconds in message times",
++	.description = "Service messages like joins and pins also show their time.",
++});
++
+ base::options::option<QString> ServerUrlOption({
+ 	.id = kOptionServerUrl,
+ 	.name = "tele server",
+@@ -204,6 +211,20 @@ rpl::producer<QString> IgnoredListValue() {
+ 	});
+ }
+ 
++bool MessageSeconds() {
++	return MessageSecondsOption.value();
++}
++
++rpl::producer<bool> MessageSecondsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MessageSecondsOption.changes()
++	) | rpl::map([] {
++		return MessageSecondsOption.value();
++	});
++}
++
+ QString ServerUrl() {
+ 	return ServerUrlOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 0e1aabd4e07b37ff98696589a659f0fb72faef09..dad7dec0f2c9e4896efb2196853dac8b1d5ee277 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -13,6 +13,7 @@ extern const char kOptionPeerIdsWithoutSpaces[];
+ extern const char kOptionBotApiPeerIds[];
+ extern const char kOptionHideIgnored[];
+ extern const char kOptionIgnoredUsers[];
++extern const char kOptionMessageSeconds[];
+ extern const char kOptionServerUrl[];
+ extern const char kOptionTitleTemplate[];
+ 
+@@ -31,6 +32,8 @@ extern const char kOptionTitleTemplate[];
+ [[nodiscard]] rpl::producer<bool> HideIgnoredValue();
+ void SetIgnoredList(const QString &value);
+ [[nodiscard]] rpl::producer<QString> IgnoredListValue();
++[[nodiscard]] bool MessageSeconds();
++[[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] QString ServerUrl();
+ void SetServerUrl(const QString &url);
+ [[nodiscard]] rpl::producer<QString> ServerUrlValue();
+diff --git a/Telegram/SourceFiles/tele/tele_time.cpp b/Telegram/SourceFiles/tele/tele_time.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa7cd6b5d35f0acb19bf9996e9e25995186bd479
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_time.cpp
+@@ -0,0 +1,111 @@
++#include "tele/tele_time.h"
++
++#include "base/unixtime.h"
++#include "history/history_item.h"
++#include "lang/lang_keys.h"
++#include "tele/tele_options.h"
++#include "ui/text/format_values.h"
++
++#include <QtCore/QLocale>
++
++namespace Tele {
++namespace {
++
++constexpr auto kSecondsInYear = 365 * 24 * 60 * 60;
++
++[[nodiscard]] QString WithSeconds(const QString &format) {
++	auto quoted = false;
++	auto minutesEnd = -1;
++	for (auto i = 0, size = int(format.size()); i != size; ++i) {
++		const auto ch = format[i];
++		if (ch == QChar('\'')) {
++			quoted = !quoted;
++		} else if (quoted) {
++			continue;
++		} else if (ch == QChar('s')) {
++			return format;
++		} else if (ch == QChar('m')) {
++			minutesEnd = i + 1;
++		}
++	}
++	if (minutesEnd < 0) {
++		return format;
++	}
++	auto minutesStart = minutesEnd;
++	while (minutesStart > 0 && format[minutesStart - 1] == QChar('m')) {
++		--minutesStart;
++	}
++	auto separatorStart = minutesStart;
++	while (separatorStart > 0
++		&& !format[separatorStart - 1].isLetter()
++		&& format[separatorStart - 1] != QChar('\'')) {
++		--separatorStart;
++	}
++	const auto separator = format.mid(
++		separatorStart,
++		minutesStart - separatorStart);
++	const auto literal = (separatorStart > 0)
++		&& (format[separatorStart - 1] == QChar('\''));
++	return format.left(minutesEnd)
++		+ ((literal || separator.trimmed().isEmpty()) ? u":"_q : separator)
++		+ u"ss"_q
++		+ format.mid(minutesEnd);
++}
++
++} // namespace
++
++QString FormatMessageTime(const QTime &time) {
++	const auto locale = QLocale();
++	if (!MessageSeconds()) {
++		return locale.toString(time, QLocale::ShortFormat);
++	}
++	return locale.toString(
++		time,
++		WithSeconds(locale.timeFormat(QLocale::ShortFormat)));
++}
++
++QString FormatMessageSavedFromDate(const QDateTime &dateTime) {
++	if (!MessageSeconds()) {
++		return Ui::FormatDateTimeSavedFrom(dateTime);
++	}
++	const auto current = QDate::currentDate();
++	const auto date = dateTime.date();
++	const auto time = FormatMessageTime(dateTime.time());
++	if (date == current) {
++		return tr::lng_mediaview_today(tr::now, lt_time, time);
++	} else if (date == current.addDays(-1)) {
++		return tr::lng_mediaview_yesterday(tr::now, lt_time, time);
++	}
++	const auto diff = std::abs(
++		base::unixtime::now() - base::unixtime::serialize(dateTime));
++	const auto day = (diff < kSecondsInYear)
++		? tr::lng_month_day(
++			tr::now,
++			lt_month,
++			Lang::MonthSmall(date.month())(tr::now),
++			lt_day,
++			QString::number(date.day()))
++		: langDayOfMonthFull(date);
++	return tr::lng_mediaview_date_time(
++		tr::now,
++		lt_date,
++		day,
++		lt_time,
++		time);
++}
++
++TextWithEntities WithServiceTime(
++		not_null<const HistoryItem*> item,
++		const TextWithEntities &text) {
++	if (!MessageSeconds() || text.empty() || item->date() <= 0) {
++		return text;
++	}
++	auto result = text;
++	result.text.append(u" "_q
++		+ QChar(0x00B7)
++		+ u" "_q
++		+ FormatMessageTime(base::unixtime::parse(item->date()).time()));
++	return result;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_time.h b/Telegram/SourceFiles/tele/tele_time.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf8992ae1cca65940fbb73d089fb7c71c87c39e2
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_time.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include "ui/text/text_entity.h"
++
++class HistoryItem;
++
++namespace Tele {
++
++[[nodiscard]] QString FormatMessageTime(const QTime &time);
++[[nodiscard]] QString FormatMessageSavedFromDate(const QDateTime &dateTime);
++[[nodiscard]] TextWithEntities WithServiceTime(
++	not_null<const HistoryItem*> item,
++	const TextWithEntities &text);
++
++} // namespace Tele

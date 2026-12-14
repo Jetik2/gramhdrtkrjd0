@@ -1,0 +1,474 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: personal <personal@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:06:15 +0000
+Subject: [PATCH] feat: personal cut author servers and hide service chat
+
+Hard-disable mad/tele author endpoints (badges, sync, welcome, updates,
+agent, google translate, ws proxy). Hide peer 777000 from the chat list
+by default; opening it or turning hiding off asks for the local password.
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/Resources/langs/mad_ru.json          |  4 +-
+ Telegram/SourceFiles/core/application.cpp     |  2 +
+ Telegram/SourceFiles/history/history.cpp      |  3 +
+ Telegram/SourceFiles/mainwidget.cpp           |  5 ++
+ .../SourceFiles/settings/settings_tele.cpp    |  1 +
+ Telegram/SourceFiles/tele/tele_counters.cpp   | 15 ++++
+ .../SourceFiles/tele/tele_launch_flags.cpp    |  9 ++-
+ .../tele/tele_linked_accounts_service.cpp     |  2 +-
+ Telegram/SourceFiles/tele/tele_mad_badges.cpp |  2 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    | 29 ++++++-
+ Telegram/SourceFiles/tele/tele_options.h      |  4 +
+ .../SourceFiles/tele/tele_service_chat.cpp    | 78 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_service_chat.h | 30 +++++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ Telegram/SourceFiles/tele/tele_updater.cpp    |  6 +-
+ Telegram/SourceFiles/tele/tele_welcome.cpp    |  2 +-
+ 17 files changed, 184 insertions(+), 11 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_service_chat.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_service_chat.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 02b68fb..f24dfe1 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3572,6 +3572,8 @@ PRIVATE
+     tele/tele_panic_code.h
+     tele/tele_chat_locks.cpp
+     tele/tele_chat_locks.h
++    tele/tele_service_chat.cpp
++    tele/tele_service_chat.h
+     tele/tele_person_privacy.cpp
+     tele/tele_person_privacy.h
+     tele/tele_linked_activity.cpp
+diff --git a/Telegram/Resources/langs/mad_ru.json b/Telegram/Resources/langs/mad_ru.json
+index fbe0618..0878a53 100644
+--- a/Telegram/Resources/langs/mad_ru.json
++++ b/Telegram/Resources/langs/mad_ru.json
+@@ -2762,5 +2762,7 @@
+   "Offer it when connecting takes 15 seconds": "Предлагать, если подключение висит 15 секунд",
+   "WebSocket server": "Сервер WebSocket",
+   "%1 becomes the DC number. Your own Cloudflare worker domain goes here.": "%1 заменяется номером DC. Сюда можно вписать свой домен Cloudflare worker.",
+-  "Connecting takes too long. Try to connect through Telegram Web's WebSocket servers?": "Подключение идёт слишком долго. Попробовать через WebSocket-серверы Telegram Web?"
++  "Connecting takes too long. Try to connect through Telegram Web's WebSocket servers?": "Подключение идёт слишком долго. Попробовать через WebSocket-серверы Telegram Web?",
++  "Hide Telegram service chat": "Скрывать служебный чат Telegram",
++  "Hides the Telegram service notifications chat (login codes, id 777000) from the chat list. Opening it or turning this off asks for the local password.": "Прячет служебный чат Telegram (коды входа, id 777000) из списка чатов. Открытие или выключение пряток просит локальный пароль."
+ }
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 81e34b7..865d2d6 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_mad_links.h"
+ #include "tele/tele_quick_modes.h"
+ #include "tele/tele_mad_badges.h"
++#include "tele/tele_service_chat.h"
+ 
+ #include "data/data_abstract_structure.h"
+ #include "data/data_channel.h"
+@@ -394,6 +395,7 @@ void Application::run() {
+ 	Tele::StartChangelog();
+ 	Tele::StartWsProxy();
+ 	Tele::StartBadges();
++	Tele::StartServiceChat();
+ 	Tele::StartMadBadges();
+ 	Tele::StartReduceMotion();
+ 	Tele::StartSmoothScroll();
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index 0eaa1fa..ff2a78a 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "support/support_helper.h"
+ #include "tele/scripting/tele_script_messages.h"
+ #include "tele/scripting/tele_script_peers.h"
++#include "tele/tele_service_chat.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_drafts_compose.h"
+@@ -3508,6 +3509,8 @@ bool History::shouldBeInChatList() const {
+ 		return false;
+ 	} else if (Tele::Scripting::HiddenInList(peer)) {
+ 		return false;
++	} else if (Tele::ShouldHideServiceChat(peer)) {
++		return false;
+ 	} else if (Tele::IsKeptHistory(this)) {
+ 		return true;
+ 	} else if (const auto community = peer->asChannel()
+diff --git a/Telegram/SourceFiles/mainwidget.cpp b/Telegram/SourceFiles/mainwidget.cpp
+index c0bc9fd..ca8e464 100644
+--- a/Telegram/SourceFiles/mainwidget.cpp
++++ b/Telegram/SourceFiles/mainwidget.cpp
+@@ -80,6 +80,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_chat_locks.h"
++#include "tele/tele_service_chat.h"
+ #include "tele/tele_crossfade.h"
+ #include "tele/tele_options.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -1523,6 +1524,10 @@ void MainWidget::showHistory(
+ 			showHistory(peerId, params, showAtMsgId);
+ 		})) {
+ 		return;
++	} else if (Tele::ServiceChatIntercept(_controller, peerId, [=] {
++			showHistory(peerId, params, showAtMsgId);
++		})) {
++		return;
+ 	} else if (showHistoryInDifferentWindow(peerId, params, showAtMsgId)) {
+ 		return;
+ 	} else if (Tele::ShowChangelogChat(_controller, peerId, params)) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 1bf3229..4bafd91 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4236,6 +4236,7 @@ void AddLocalPassword(SectionBuilder &builder) {
+ 		::Tele::kOptionChatLocks,
+ 		{ u"lock"_q, u"chat"_q, u"pin"_q, u"hide"_q },
+ 		::Tele::kOptionLocalPassword);
++	AddLocalPasswordAction(builder, ::Tele::kOptionHideServiceChat);
+ }
+ 
+ void AddPanicCode(SectionBuilder &builder) {
+diff --git a/Telegram/SourceFiles/tele/tele_counters.cpp b/Telegram/SourceFiles/tele/tele_counters.cpp
+index 22f0f68..f4fe024 100644
+--- a/Telegram/SourceFiles/tele/tele_counters.cpp
++++ b/Telegram/SourceFiles/tele/tele_counters.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "data/data_folder.h"
+ #include "data/data_session.h"
++#include "history/history.h"
+ #include "dialogs/dialogs_common.h"
+ #include "dialogs/dialogs_key.h"
+ #include "main/main_account.h"
+@@ -10,6 +11,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_apply.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_service_chat.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/widgets/menu/menu_toggle.h"
+ #include "ui/widgets/popup_menu.h"
+@@ -100,6 +102,19 @@ Main::Session *CountedSession(not_null<Main::Account*> account) {
+ }
+ 
+ int UnreadBadge(not_null<Data::Session*> data) {
++	if (HideServiceChat()) {
++		if (const auto history = ServiceChatHistory(data)) {
++			if (!history->mute()) {
++				if (const auto archive = SkippedArchive(data)) {
++					const auto withoutArchive = data->unreadBadgeIgnoreOne(archive);
++					const auto withoutService = data->unreadBadgeIgnoreOne(history);
++					const auto servicePart = std::max(0, data->unreadBadge() - withoutService);
++					return std::max(0, withoutArchive - servicePart);
++				}
++				return data->unreadBadgeIgnoreOne(history);
++			}
++		}
++	}
+ 	if (const auto archive = SkippedArchive(data)) {
+ 		return data->unreadBadgeIgnoreOne(archive);
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_launch_flags.cpp b/Telegram/SourceFiles/tele/tele_launch_flags.cpp
+index f2cfeb8..e18a1f1 100644
+--- a/Telegram/SourceFiles/tele/tele_launch_flags.cpp
++++ b/Telegram/SourceFiles/tele/tele_launch_flags.cpp
+@@ -29,15 +29,18 @@ void ApplyLaunchFlags(const QMap<QByteArray, QStringList> &parsed) {
+ }
+ 
+ bool ServerOffForLaunch() {
+-	return NoServer;
++	// Personal build: never talk to mad/tele author servers.
++	return true;
+ }
+ 
+ bool UpdatesOffForLaunch() {
+-	return NoUpdate;
++	// Personal build: never pull signed updates from the author's releases.
++	return true;
+ }
+ 
+ bool OfflineForLaunch() {
+-	return Offline;
++	// Personal build: badges, sync, welcome, agent, google translate, ws proxy off.
++	return true;
+ }
+ 
+ QStringList LaunchFlagArguments() {
+diff --git a/Telegram/SourceFiles/tele/tele_linked_accounts_service.cpp b/Telegram/SourceFiles/tele/tele_linked_accounts_service.cpp
+index 137ea45..381c4dd 100644
+--- a/Telegram/SourceFiles/tele/tele_linked_accounts_service.cpp
++++ b/Telegram/SourceFiles/tele/tele_linked_accounts_service.cpp
+@@ -24,7 +24,7 @@ constexpr auto kMaxBytes = 256 * 1024;
+ constexpr auto kBot = "maddtgbot";
+ 
+ [[nodiscard]] QString Base() {
+-	return u"https://b.mad.tg"_q;
++	return u"http://127.0.0.1:0"_q;
+ }
+ 
+ [[nodiscard]] base::flat_map<
+diff --git a/Telegram/SourceFiles/tele/tele_mad_badges.cpp b/Telegram/SourceFiles/tele/tele_mad_badges.cpp
+index dcdaff7..60281e0 100644
+--- a/Telegram/SourceFiles/tele/tele_mad_badges.cpp
++++ b/Telegram/SourceFiles/tele/tele_mad_badges.cpp
+@@ -250,7 +250,7 @@ void RegistryStore::fetch(Fn<void(QString)> done) {
+ 	}
+ 	_fetching = true;
+ 	const auto generation = _generation;
+-	request(QUrl(u"https://b.mad.tg/api/v1/registry"_q), _etag,
++	request(QUrl(u"http://127.0.0.1:0/disabled-mad-registry"_q), _etag,
+ 		[=](int status, QByteArray bytes, QByteArray etag, QByteArray) {
+ 			_fetching = false;
+ 			auto success = status == 304 && generation == _generation && _registry.generatedAt > 0;
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e90b48b..2afe503 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -394,6 +394,7 @@ const char kOptionLocalPasswordDeleteChats[] = "tele-local-password-delete-chats
+ const char kOptionLocalPasswordDeleted[] = "tele-local-password-deleted";
+ const char kOptionLocalPasswordRelock[] = "tele-local-password-relock";
+ const char kOptionChatLocks[] = "tele-chat-locks";
++const char kOptionHideServiceChat[] = "mad-hide-service-chat";
+ const char kOptionPersonPrivacy[] = "tele-person-privacy";
+ const char kOptionLockedChats[] = "tele-locked-chats";
+ const char kOptionInvisibleNames[] = "tele-invisible-names";
+@@ -1841,7 +1842,7 @@ base::options::option<QString> ServerUrlOption({
+ 	.name = "Additional server",
+ 	.description = "Source of checkmarks and custom verification, empty turns "
+ 		"it off.",
+-	.defaultValue = u"https://sync.mad.tg"_q,
++	.defaultValue = QString(), // personal: no author sync server
+ });
+ 
+ base::options::toggle ServerUsernamesOption({
+@@ -2835,6 +2836,14 @@ base::options::toggle ChatLocksOption({
+ 		"and hides its name and text in notifications.",
+ });
+ 
++base::options::toggle HideServiceChatOption({
++	.id = kOptionHideServiceChat,
++	.name = "Hide Telegram service chat",
++	.description = "Hides the Telegram service notifications chat (login codes, id 777000) "
++		"from the chat list. Opening it or turning this off asks for the local password.",
++	.defaultValue = true,
++});
++
+ base::options::toggle PersonPrivacyOption({
+ 	.id = kOptionPersonPrivacy,
+ 	.name = "Privacy for one person in their menu",
+@@ -5621,6 +5630,24 @@ bool ChatLocks() {
+ 	return ChatLocksOption.value();
+ }
+ 
++bool HideServiceChat() {
++	return HideServiceChatOption.value();
++}
++
++rpl::producer<bool> HideServiceChatValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		HideServiceChatOption.changes()
++	) | rpl::map([=] {
++		return HideServiceChatOption.value();
++	});
++}
++
++void SetHideServiceChat(bool value) {
++	HideServiceChatOption.set(value);
++}
++
+ QString LockedChats() {
+ 	return LockedChatsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 7e62450..32743b8 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -390,6 +390,7 @@ extern const char kOptionLocalPasswordDeleteChats[];
+ extern const char kOptionLocalPasswordDeleted[];
+ extern const char kOptionLocalPasswordRelock[];
+ extern const char kOptionChatLocks[];
++extern const char kOptionHideServiceChat[];
+ extern const char kOptionPersonPrivacy[];
+ extern const char kOptionLockedChats[];
+ extern const char kOptionInvisibleNames[];
+@@ -925,6 +926,9 @@ void SetLocalPasswordHash(const QString &value);
+ void SetLocalPasswordRelock(const QString &value);
+ [[nodiscard]] rpl::producer<QString> LocalPasswordRelockValue();
+ [[nodiscard]] bool ChatLocks();
++[[nodiscard]] bool HideServiceChat();
++[[nodiscard]] rpl::producer<bool> HideServiceChatValue();
++void SetHideServiceChat(bool value);
+ [[nodiscard]] bool PersonPrivacy();
+ [[nodiscard]] QString LockedChats();
+ void SetLockedChats(const QString &value);
+diff --git a/Telegram/SourceFiles/tele/tele_service_chat.cpp b/Telegram/SourceFiles/tele/tele_service_chat.cpp
+new file mode 100644
+index 0000000..00ebdcb
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_service_chat.cpp
+@@ -0,0 +1,78 @@
++#include "tele/tele_service_chat.h"
++
++#include "core/application.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "tele/tele_local_password.h"
++#include "tele/tele_options.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++namespace {
++
++rpl::lifetime ServiceChatLifetime;
++
++void RefreshServiceChatLists() {
++	if (!Core::IsAppLaunched()) {
++		return;
++	}
++	for (const auto &[index, account] : Core::App().domain().accounts()) {
++		const auto session = account->maybeSession();
++		if (!session) {
++			continue;
++		}
++		if (const auto history = ServiceChatHistory(&session->data())) {
++			history->updateChatListExistence();
++			session->data().notifyUnreadBadgeChanged();
++		}
++	}
++}
++
++} // namespace
++
++bool IsServiceNotificationsPeer(not_null<const PeerData*> peer) {
++	return peer->isNotificationsUser();
++}
++
++bool ShouldHideServiceChat(not_null<const PeerData*> peer) {
++	return HideServiceChat() && IsServiceNotificationsPeer(peer);
++}
++
++bool ServiceChatIntercept(
++		not_null<Window::SessionController*> controller,
++		PeerId peerId,
++		Fn<void()> retry) {
++	if (!peerId || !HideServiceChat()) {
++		return false;
++	}
++	const auto peer = controller->session().data().peerLoaded(peerId);
++	if (!peer
++		|| !IsServiceNotificationsPeer(peer)
++		|| controller->activeChatCurrent().peer() == peer) {
++		return false;
++	}
++	if (!LocalPasswordSet()) {
++		return false;
++	}
++	return InterceptAnyLocalPassword(controller->uiShow(), retry);
++}
++
++History *ServiceChatHistory(not_null<Data::Session*> data) {
++	if (const auto peer = data->peerLoaded(PeerData::kServiceNotificationsId)) {
++		return data->historyLoaded(peer);
++	}
++	return nullptr;
++}
++
++void StartServiceChat() {
++	ServiceChatLifetime.destroy();
++	HideServiceChatValue(
++	) | rpl::skip(1) | rpl::on_next([=](bool) {
++		RefreshServiceChatLists();
++	}, ServiceChatLifetime);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_service_chat.h b/Telegram/SourceFiles/tele/tele_service_chat.h
+new file mode 100644
+index 0000000..d81448f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_service_chat.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++class History;
++class PeerData;
++
++namespace Data {
++class Session;
++} // namespace Data
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] bool IsServiceNotificationsPeer(
++	not_null<const PeerData*> peer);
++[[nodiscard]] bool ShouldHideServiceChat(not_null<const PeerData*> peer);
++
++// Ask for the local password before opening the hidden service chat.
++[[nodiscard]] bool ServiceChatIntercept(
++	not_null<Window::SessionController*> controller,
++	PeerId peerId,
++	Fn<void()> retry);
++
++[[nodiscard]] History *ServiceChatHistory(not_null<Data::Session*> data);
++
++void StartServiceChat();
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 13d1bf9..d344f6f 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -572,6 +572,7 @@ struct Spec {
+ 		Internal(kOptionLocalPasswordDeleted),
+ 		Choice(kOptionLocalPasswordRelock, { QString(), u"5"_q, u"0"_q }),
+ 		Toggle(kOptionChatLocks),
++		Toggle(kOptionHideServiceChat),
+ 		Toggle(kOptionPersonPrivacy),
+ 		Internal(kOptionLockedChats),
+ 	};
+diff --git a/Telegram/SourceFiles/tele/tele_updater.cpp b/Telegram/SourceFiles/tele/tele_updater.cpp
+index f3fd493..9a7fc83 100644
+--- a/Telegram/SourceFiles/tele/tele_updater.cpp
++++ b/Telegram/SourceFiles/tele/tele_updater.cpp
+@@ -56,11 +56,11 @@ constexpr auto kMaxZipSize = qint64(512 * 1024 * 1024);
+ constexpr auto kMaxExeSize = 1024 * 1024 * 1024;
+ constexpr auto kPublicKeyHex = "db9d014ddbbc887691f8df113020168a"
+ 	"65cbc31a235a62cef3fae1a91f4649d8";
+-constexpr auto kFeedUrlPrefix = "https://github.com/madgram/mad-desktop/"
++constexpr auto kFeedUrlPrefix = "https://127.0.0.1/disabled-mad-updates/"
+ 	"releases/latest/download/mad-update-";
+ constexpr auto kDownloadPrefixes = std::array{
+-	"https://github.com/madgram/mad-desktop/releases/download/",
+-	"https://github.com/yar2slav/madgram-desktop/releases/download/",
++	"https://127.0.0.1/disabled-mad-updates/releases/download/",
++	"https://127.0.0.1/disabled-mad-updates/releases/download/",
+ };
+ 
+ #if defined Q_OS_MAC
+diff --git a/Telegram/SourceFiles/tele/tele_welcome.cpp b/Telegram/SourceFiles/tele/tele_welcome.cpp
+index 00b6486..156901f 100644
+--- a/Telegram/SourceFiles/tele/tele_welcome.cpp
++++ b/Telegram/SourceFiles/tele/tele_welcome.cpp
+@@ -34,7 +34,7 @@
+ namespace Tele {
+ namespace {
+ 
+-constexpr auto kRemoteUrl = "https://b.mad.tg/api/v1/changelog?platform=desktop";
++constexpr auto kRemoteUrl = "http://127.0.0.1:0/disabled-mad-welcome";
+ constexpr auto kRemoteRefresh = crl::time(3 * 60 * 60 * 1000);
+ constexpr auto kRemoteTimeout = 15000;
+ constexpr auto kRemoteMaxBytes = 256 * 1024;
+-- 
+2.43.0
+

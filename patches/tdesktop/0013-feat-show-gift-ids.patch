@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 27 Sep 2026 02:04:35 +0300
+Subject: [PATCH] feat: show gift ids
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../SourceFiles/boxes/gift_premium_box.cpp    |  2 +
+ .../settings/settings_credits_graphics.cpp    |  5 +--
+ .../SourceFiles/settings/settings_tele.cpp    |  5 +++
+ Telegram/SourceFiles/tele/tele_gifts.cpp      | 40 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_gifts.h        | 22 ++++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 ++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ 8 files changed, 86 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gifts.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gifts.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 4b6605ac3704bcac812d43ab9ab22de1885e320a..fb34984f54ba94cabaa4c3e37f69eb330b5be262 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2915,6 +2915,8 @@ PRIVATE
+     tele/tele_bubble_badges.h
+     tele/tele_button_payload.cpp
+     tele/tele_button_payload.h
++    tele/tele_gifts.cpp
++    tele/tele_gifts.h
+     tele/tele_options.cpp
+     tele/tele_options.h
+     tele/tele_shortcuts.cpp
+diff --git a/Telegram/SourceFiles/boxes/gift_premium_box.cpp b/Telegram/SourceFiles/boxes/gift_premium_box.cpp
+index 27b2a1bd9cde4daa374e4cea250fbeb5dc997903..d831920702aeb5c0c0cd430521b514ccb532a960 100644
+--- a/Telegram/SourceFiles/boxes/gift_premium_box.cpp
++++ b/Telegram/SourceFiles/boxes/gift_premium_box.cpp
+@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "payments/payments_form.h"
+ #include "settings/sections/settings_premium.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_gifts.h"
+ #include "ui/boxes/boost_box.h" // StartFireworks.
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/table_rows.h"
+@@ -1516,6 +1517,7 @@ void AddStarGiftTable(
+ 		&& (entry.in || entry.bareGiftOwnerId == selfBareId);
+ 	const auto giftToChannel = entry.giftChannelSavedId
+ 		&& peerIsChannel(PeerId(entry.bareEntryOwnerId));
++	Tele::AddGiftIdRow(show, table, unique);
+ 
+ 	const auto tooltip = std::make_shared<TableRowTooltipData>(
+ 		TableRowTooltipData{ .parent = container });
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+index 8acc92b07b69dce65c9a085deb4eba19b607e6ad..56faaca38ed12d531d26dc647d03fddd9267093f 100644
+--- a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
++++ b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+@@ -2217,15 +2217,12 @@ void GenericCreditsEntryBody(
+ 	Ui::AddSkip(content);
+ 
+ 	const auto addGiftLinkTON = [&] {
+-		if (!uniqueGift) {
++		if (!uniqueGift || uniqueGift->ownerAddress.isEmpty()) {
+ 			return;
+ 		}
+ 		const auto address = !uniqueGift->giftAddress.isEmpty()
+ 			? uniqueGift->giftAddress
+ 			: uniqueGift->ownerAddress;
+-		if (address.isEmpty()) {
+-			return;
+-		}
+ 		const auto label = box->addRow(
+ 			object_ptr<Ui::FlatLabel>(
+ 				box,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 574166f99cd311622adf41d7d98bca5eaea286dc..ebb93d4bb8699b6fd0f2a56697f37157f92baeb2 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -343,6 +343,11 @@ void TeleSection::setupContent() {
+ 	Ui::AddSkip(content);
+ 	Ui::AddDivider(content);
+ 	Ui::AddSkip(content);
++	Ui::AddSubsectionTitle(content, rpl::single(u"Gifts"_q));
++	AddOptionToggle(content, controller(), ::Tele::kOptionShowGiftIds);
++	Ui::AddSkip(content);
++	Ui::AddDivider(content);
++	Ui::AddSkip(content);
+ 	Ui::AddSubsectionTitle(content, rpl::single(u"Server"_q));
+ 	AddServer(content, controller());
+ 	Ui::AddSkip(content);
+diff --git a/Telegram/SourceFiles/tele/tele_gifts.cpp b/Telegram/SourceFiles/tele/tele_gifts.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec8564599dec4ebedfc8512504b404f0473f8e1d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gifts.cpp
+@@ -0,0 +1,40 @@
++#include "tele/tele_gifts.h"
++
++#include "chat_helpers/compose/compose_show.h"
++#include "data/data_star_gift.h"
++#include "tele/tele_options.h"
++#include "ui/controls/table_rows.h"
++#include "ui/text/text_utilities.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/table_layout.h"
++#include "styles/style_chat_helpers.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++
++void AddGiftIdRow(
++		std::shared_ptr<ChatHelpers::Show> show,
++		not_null<Ui::TableLayout*> table,
++		const Data::UniqueGift *gift) {
++	if (!gift || !gift->id || !ShowGiftIds()) {
++		return;
++	}
++	const auto id = QString::number(gift->id);
++	auto label = object_ptr<Ui::FlatLabel>(
++		table,
++		rpl::single(Ui::Text::Wrapped({ id }, EntityType::Code)),
++		table->st().defaultValue);
++	label->setClickHandlerFilter([=](const auto &...) {
++		TextUtilities::SetClipboardText(TextForMimeData::Simple(id));
++		show->showToast({
++			.text = { u"Gift ID copied to clipboard."_q },
++			.iconLottie = u"toast/copy"_q,
++			.iconLottieSize = st::toastLottieIconSize,
++		});
++		return false;
++	});
++	Ui::AddTableRow(table, rpl::single(u"Gift ID"_q), std::move(label));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gifts.h b/Telegram/SourceFiles/tele/tele_gifts.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8504f19d9d0e2f6750fc94023d12d31b7f55bbc4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gifts.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Data {
++struct UniqueGift;
++} // namespace Data
++
++namespace Ui {
++class TableLayout;
++} // namespace Ui
++
++namespace Tele {
++
++void AddGiftIdRow(
++	std::shared_ptr<ChatHelpers::Show> show,
++	not_null<Ui::TableLayout*> table,
++	const Data::UniqueGift *gift);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b62c54c70128dd5483a27d28558ed7a5fceec31e..292f053600b34a2fb1495571271a756071e0ad73 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -10,6 +10,7 @@ const char kOptionButtonPayloads[] = "tele-button-payloads";
+ const char kOptionAutoUpdate[] = "tele-auto-update";
+ const char kOptionGroupQuickReplies[] = "tele-group-quick-replies";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
++const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+ const char kOptionServerUrl[] = "tele-server-url";
+ const char kOptionTitleTemplate[] = "tele-title";
+ 
+@@ -64,6 +65,13 @@ base::options::toggle BubbleBadgesOption({
+ 		"sender names in message bubbles, where emoji statuses are.",
+ });
+ 
++base::options::toggle ShowGiftIdsOption({
++	.id = kOptionShowGiftIds,
++	.name = "Show gift IDs",
++	.description = "Show the ID of a collectible gift in its card. "
++		"Click it to copy.",
++});
++
+ base::options::option<QString> ServerUrlOption({
+ 	.id = kOptionServerUrl,
+ 	.name = "tele server",
+@@ -117,6 +125,10 @@ bool BubbleBadges() {
+ 	return BubbleBadgesOption.value();
+ }
+ 
++bool ShowGiftIds() {
++	return ShowGiftIdsOption.value();
++}
++
+ QString ServerUrl() {
+ 	return ServerUrlOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index f331dae73618b0814fed9f6c9cce9f7454a693dd..72c4d78b20b936509f551cd43b68be865e9d5424 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -8,6 +8,7 @@ extern const char kOptionButtonPayloads[];
+ extern const char kOptionAutoUpdate[];
+ extern const char kOptionGroupQuickReplies[];
+ extern const char kOptionBubbleBadges[];
++extern const char kOptionShowGiftIds[];
+ extern const char kOptionServerUrl[];
+ extern const char kOptionTitleTemplate[];
+ 
+@@ -18,6 +19,7 @@ extern const char kOptionTitleTemplate[];
+ [[nodiscard]] rpl::producer<bool> AutoUpdateValue();
+ [[nodiscard]] bool GroupQuickReplies();
+ [[nodiscard]] bool BubbleBadges();
++[[nodiscard]] bool ShowGiftIds();
+ [[nodiscard]] QString ServerUrl();
+ void SetServerUrl(const QString &url);
+ [[nodiscard]] rpl::producer<QString> ServerUrlValue();

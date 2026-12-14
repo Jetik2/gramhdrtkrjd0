@@ -1,0 +1,2671 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 27 Sep 2026 04:23:47 +0300
+Subject: [PATCH] feat: keep deleted messages
+
+---
+ Telegram/CMakeLists.txt                       |   4 +
+ Telegram/SourceFiles/data/data_histories.cpp  |   3 +-
+ Telegram/SourceFiles/data/data_session.cpp    |   3 +
+ Telegram/SourceFiles/history/history.cpp      |  11 +-
+ .../history/history_inner_widget.cpp          |   4 +
+ Telegram/SourceFiles/history/history_item.cpp |  16 +-
+ .../history/view/history_view_bottom_info.cpp |  13 +
+ .../history/view/history_view_bottom_info.h   |   1 +
+ .../view/history_view_context_menu.cpp        |   2 +
+ .../history/view/history_view_message.cpp     |  13 +-
+ .../history/view/history_view_reply.cpp       |   5 +-
+ .../view/history_view_service_message.cpp     |   3 +
+ .../view/history_view_transcribe_button.cpp   |   7 +-
+ .../history_view_birthday_suggestion.cpp      |   5 +-
+ .../view/media/history_view_document.cpp      |   7 +-
+ .../history/view/media/history_view_gif.cpp   |  33 +-
+ .../view/media/history_view_location.cpp      |   5 +-
+ .../history/view/media/history_view_media.cpp |   5 +-
+ .../view/media/history_view_media_common.cpp  |   4 +-
+ .../view/media/history_view_media_generic.cpp |   5 +-
+ .../history/view/media/history_view_photo.cpp |  29 +-
+ .../history/view/media/history_view_poll.cpp  |  27 +-
+ .../view/media/history_view_service_box.cpp   |   2 +-
+ .../media/history_view_similar_channels.cpp   |   5 +-
+ .../media/history_view_theme_document.cpp     |   7 +-
+ .../view/media/history_view_todo_list.cpp     |   7 +-
+ .../view/media/history_view_unique_gift.cpp   |   7 +-
+ .../media/history_view_video_message_seek.cpp |  14 +-
+ .../view/reactions/history_view_reactions.cpp |  11 +-
+ .../markdown/iv_markdown_slideshow_chrome.cpp |   7 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   2 +
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 378 +++++++++
+ Telegram/SourceFiles/tele/tele_deleted.h      |  51 ++
+ .../SourceFiles/tele/tele_deleted_section.cpp | 774 ++++++++++++++++++
+ .../SourceFiles/tele/tele_deleted_section.h   |  51 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  35 +
+ Telegram/SourceFiles/tele/tele_options.h      |   5 +
+ .../ui/chat/unsupported_notice.cpp            |   2 +-
+ .../ui/effects/ministar_particles.cpp         |   2 +-
+ .../ui/effects/unique_gift_message_bubble.cpp |   5 +-
+ .../SourceFiles/window/window_peer_menu.cpp   |   2 +
+ 41 files changed, 1474 insertions(+), 98 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_deleted.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_deleted.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_deleted_section.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_deleted_section.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 5b6785a7c33c12f0b37ced2f3d6a47ae29416ca6..bad53b205138db95b2e28f23366b3a6b1976c425 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2915,6 +2915,10 @@ PRIVATE
+     tele/tele_bubble_badges.h
+     tele/tele_button_payload.cpp
+     tele/tele_button_payload.h
++    tele/tele_deleted.cpp
++    tele/tele_deleted.h
++    tele/tele_deleted_section.cpp
++    tele/tele_deleted_section.h
+     tele/tele_edit_history.cpp
+     tele/tele_edit_history.h
+     tele/tele_gifts.cpp
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index fd1046058264e41871754fce715662307b764853..dd5b3df4bfa4e6074f16e1c06bccc59f5490b701 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history_item_helpers.h"
+ #include "iv/iv_rich_page.h"
+ #include "main/main_session.h"
++#include "tele/tele_deleted.h"
+ #include "window/notifications_manager.h"
+ 
+ namespace Data {
+@@ -1024,7 +1025,7 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
+ 				continue;
+ 			}
+ 			remove.push_back(item);
+-			if (item->isRegular()) {
++			if (item->isRegular() && !Tele::IsKeptDeleted(item)) {
+ 				history->rememberDeletedMessage(itemId.msg);
+ 				idsByPeer[history].push_back(MTP_int(itemId.msg));
+ 			}
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+index dd352099fafb5d7c2db1caaab5e163360819fddd..d112b0400086d2408de848338442c7c94e5840d4 100644
+--- a/Telegram/SourceFiles/data/data_session.cpp
++++ b/Telegram/SourceFiles/data/data_session.cpp
+@@ -90,6 +90,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_account.h"
+ #include "storage/storage_encrypted_file.h"
+ #include "tele/tele_badges.h"
++#include "tele/tele_deleted.h"
+ #include "tgw/tgw_storage.h"
+ #include "ui/image/image_location_factory.h" // Images::FromPhotoSize
+ #include "ui/text/format_values.h" // Ui::FormatPhone
+@@ -3429,6 +3430,7 @@ void Session::processMessagesDeleted(
+ 			affected->unknownMessageDeleted(messageId.v);
+ 		}
+ 	}
++	Tele::KeepDeleted(toDestroy);
+ 	if (!toDestroy.empty()) {
+ 		notifyItemsAboutToBeDestroyed(toDestroy);
+ 		for (const auto &item : toDestroy) {
+@@ -3453,6 +3455,7 @@ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
+ 			historiesToCheck.emplace(history);
+ 		}
+ 	}
++	Tele::KeepDeleted(toDestroy);
+ 	if (!toDestroy.empty()) {
+ 		notifyItemsAboutToBeDestroyed(toDestroy);
+ 		for (const auto &item : toDestroy) {
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index 46cebe1e89fc84fa3970032f6acac48da99ae3a8..7bb41f739dcdcf38d2f7a355183692ee763bf34e 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_facade.h"
+ #include "storage/storage_shared_media.h"
+ #include "support/support_helper.h"
++#include "tele/tele_deleted.h"
+ #include "tgw/tgw_storage.h"
+ #include "ui/image/image.h"
+ #include "ui/text/text_options.h"
+@@ -1908,6 +1909,10 @@ void History::addEdgesToSharedMedia() {
+ void History::addOlderSlice(const QVector<MTPMessage> &slice) {
+ 	if (slice.isEmpty()) {
+ 		_loadedAtTop = true;
++		const auto kept = Tele::WithKeptDeleted(this, {}, true);
++		if (!kept.empty()) {
++			addCreatedOlderSlice(kept);
++		}
+ 		checkLocalMessages();
+ 		return;
+ 	}
+@@ -1922,7 +1927,8 @@ void History::addOlderSlice(const QVector<MTPMessage> &slice) {
+ 		}
+ 	}
+ 
+-	if (const auto added = createItems(slice); !added.empty()) {
++	const auto added = Tele::WithKeptDeleted(this, createItems(slice), true);
++	if (!added.empty()) {
+ 		addCreatedOlderSlice(added);
+ 	} else {
+ 		// If no items were added it means we've loaded everything old.
+@@ -1964,7 +1970,8 @@ void History::addNewerSlice(const QVector<MTPMessage> &slice) {
+ 		}
+ 	}
+ 
+-	if (const auto added = createItems(slice); !added.empty()) {
++	const auto added = Tele::WithKeptDeleted(this, createItems(slice), false);
++	if (!added.empty()) {
+ 		Assert(!isBuildingFrontBlock());
+ 
+ 		for (const auto &item : added) {
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 04764b4d2bb5fc22314c3cc2d4898001f0aba5ba..2016527bfef0b9cc71ed963a398ad21e6545171a 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "menu/menu_sponsored.h"
+ #include "menu/menu_timecode_action.h"
+ #include "payments/payments_reaction_process.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_edit_history.h"
+ #include "tele/tele_ignored.h"
+ #include "tgw/tgw_log_box.h"
+@@ -6631,6 +6632,9 @@ auto HistoryInner::DelegateMixin()
+ }
+ 
+ bool CanSendReply(not_null<const HistoryItem*> item) {
++	if (Tele::IsKeptDeleted(item)) {
++		return false;
++	}
+ 	if (item->isEphemeral() && !CanReplyToEphemeral(item)) {
+ 		return false;
+ 	}
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index daa1fbedf2a945ee20621333d52bf460d5839f48..04dbfb27d93f7af83d7d54d87d5bb1f4d1fdf819 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "spellcheck/spellcheck_highlight_syntax.h"
+ #include "storage/file_upload.h"
+ #include "storage/storage_shared_media.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_edit_history.h"
+ #include "tgw/tgw_media.h"
+ #include "ui/text/format_values.h"
+@@ -3432,7 +3433,7 @@ void HistoryItem::setRealId(MsgId newId) {
+ }
+ 
+ bool HistoryItem::canPin() const {
+-	if (!isRegular() || isService()) {
++	if (!isRegular() || isService() || Tele::IsKeptDeleted(this)) {
+ 		return false;
+ 	} else if (const auto m = media(); m && m->call()) {
+ 		return false;
+@@ -3458,6 +3459,7 @@ bool HistoryItem::allowsForward() const {
+ 		&& (isRegular() || isEphemeral())
+ 		&& !forbidsForward()
+ 		&& history()->peer->allowsForwarding()
++		&& !Tele::IsKeptDeleted(this)
+ 		&& (!_media || _media->allowsForward());
+ }
+ 
+@@ -3479,6 +3481,7 @@ bool HistoryItem::allowsEdit(TimeId now) const {
+ 		&& !isLegacyMessage()
+ 		&& !isEditingMedia()
+ 		&& !IsAnchoredEphemeral(this)
++		&& !Tele::IsKeptDeleted(this)
+ 		&& (paidType() == PaidPostType::None);
+ }
+ 
+@@ -3549,6 +3552,9 @@ bool HistoryItem::allowsMediaDownloadControls() const {
+ }
+ 
+ bool HistoryItem::canDelete() const {
++	if (Tele::IsKeptDeleted(this)) {
++		return true;
++	}
+ 	if (isSponsored()) {
+ 		return false;
+ 	} else if (isEphemeral()) {
+@@ -3593,7 +3599,11 @@ bool HistoryItem::canDeleteForEveryone(TimeId now) const {
+ 		: peer->isUser()
+ 		? (now - date() >= config.revokePrivateTimeLimit)
+ 		: (now - date() >= config.revokeTimeLimit);
+-	if (!isRegular() || messageToMyself || messageTooOld || isPost()) {
++	if (!isRegular()
++		|| messageToMyself
++		|| messageTooOld
++		|| isPost()
++		|| Tele::IsKeptDeleted(this)) {
+ 		return false;
+ 	}
+ 	if (peer->isChannel()) {
+@@ -3832,7 +3842,7 @@ void HistoryItem::translationDone(
+ }
+ 
+ bool HistoryItem::canReact() const {
+-	if (!isRegular()) {
++	if (!isRegular() || Tele::IsKeptDeleted(this)) {
+ 		return false;
+ 	} else if (isService()) {
+ 		return (_flags & MessageFlag::ReactionsAllowed);
+diff --git a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+index fe24f043816b1b6414b33d2f51225338fe9ddae1..447bc2f32f9c89958978378ae0da57d9618ba2aa 100644
+--- a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "lottie/lottie_icon.h"
+ #include "main/main_session.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_time.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/chat/message_bubble.h"
+@@ -181,6 +182,9 @@ TextState BottomInfo::textState(
+ 		const auto right = width()
+ 			- withTicksWidth
+ 			- ((_data.flags & Data::Flag::Pinned) ? st::historyPinWidth : 0)
++			- ((_data.flags & Data::Flag::Deleted)
++				? Tele::DeletedIconWidth()
++				: 0)
+ 			- st::historyViewsSpace
+ 			- st::historyViewsWidth
+ 			- viewsWidth;
+@@ -308,6 +312,9 @@ void BottomInfo::paint(
+ 		position.y(),
+ 		authorEditedWidth,
+ 		outerWidth);
++	if (_data.flags & Data::Flag::Deleted) {
++		right = Tele::PaintDeletedIcon(p, right, position.y());
++	}
+ 
+ 	if (_data.flags & Data::Flag::Silent) {
+ 		const auto &icon = inverted
+@@ -614,6 +621,9 @@ QSize BottomInfo::countOptimalSize() {
+ 	if (_data.flags & Data::Flag::Pinned) {
+ 		width += st::historyPinWidth;
+ 	}
++	if (_data.flags & Data::Flag::Deleted) {
++		width += Tele::DeletedIconWidth();
++	}
+ 	if (_data.flags & Data::Flag::Silent) {
+ 		width += st::historySilentWidth;
+ 	}
+@@ -684,6 +694,9 @@ BottomInfo::Data BottomInfoDataFromMessage(not_null<Message*> message) {
+ 	if (item->isPinned() && message->context() != Context::Pinned) {
+ 		result.flags |= Flag::Pinned;
+ 	}
++	if (Tele::DeletedIconShown(item)) {
++		result.flags |= Flag::Deleted;
++	}
+ 	if (message->context() == Context::ShortcutMessages) {
+ 		result.flags |= Flag::Shortcut;
+ 	} else if (message->context() == Context::MediaEditor) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_bottom_info.h b/Telegram/SourceFiles/history/view/history_view_bottom_info.h
+index 24c41aef9bafccd40d6ae0ba47f71f794a2e24ba..3147d43a27185f5971d6711ccd903f1264f4ae1a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_bottom_info.h
++++ b/Telegram/SourceFiles/history/view/history_view_bottom_info.h
+@@ -48,6 +48,7 @@ public:
+ 			Ephemeral      = 0x1000,
+ 			Updated        = 0x2000,
+ 			FullDate       = 0x4000,
++			Deleted        = 0x8000,
+ 			//Unread, // We don't want to pass and update it in Date for now.
+ 		};
+ 		friend inline constexpr bool is_flag_type(Flag) { return true; };
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 1943e2db6b8cf2d077c8fb4fae1362b981f2bdf4..d03f1ace52bffd9cb36f92247cfac3b070cc3a5a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "menu/menu_timecode_action.h"
+ #include "settings/sections/settings_premium.h"
+ #include "spellcheck/spellcheck_types.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_edit_history.h"
+ #include "tgw/tgw_log_box.h"
+ #include "tgw/tgw_selection.h"
+@@ -826,6 +827,7 @@ bool AddReplyToMessageAction(
+ 	if (!item
+ 		|| (!item->isRegular() && !CanReplyToEphemeral(item))
+ 		|| IsAnchoredEphemeral(item)
++		|| Tele::IsKeptDeleted(item)
+ 		|| (context != Context::History
+ 			&& context != Context::Replies
+ 			&& context != Context::Monoforum)) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index 876f4dfa4db4f920e8070ace7f119af5fdaebc95..88e9428b4df09edc7b1d650bea8fb266de237baf 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "iv/iv_instance.h"
+ #include "iv/iv_rich_page.h"
+ #include "tele/tele_bubble_badges.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_ignored.h"
+ #include "ui/chat/torn_edge.h"
+ #include "ui/effects/reaction_fly_animation.h"
+@@ -1868,6 +1869,7 @@ void Message::draw(Painter &p, const PaintContext &context) const {
+ 		return;
+ 	}
+ 	const auto fade = Tele::IgnoredFade(p, this);
++	const auto deleted = Tele::DeletedFade(p, this);
+ 
+ 	const auto entry = logEntryOriginal();
+ 	const auto check = factcheckBlock();
+@@ -2235,7 +2237,7 @@ void Message::draw(Painter &p, const PaintContext &context) const {
+ 			}
+ 			if (_comments) {
+ 				const auto o = p.opacity();
+-				p.setOpacity(0.3);
++				p.setOpacity(o * 0.3);
+ 				p.fillRect(g.left(), g.top() + g.height() - st::historyCommentsButtonHeight - st::lineWidth, g.width(), st::lineWidth, stm->msgDateFg);
+ 				p.setOpacity(o);
+ 			}
+@@ -2262,7 +2264,7 @@ void Message::draw(Painter &p, const PaintContext &context) const {
+ 			if (size) {
+ 				const auto o = p.opacity();
+ 				if (selectionModeResult.progress > 0) {
+-					p.setOpacity(1. - selectionModeResult.progress);
++					p.setOpacity(o * (1. - selectionModeResult.progress));
+ 				}
+ 				drawRightAction(
+ 					p,
+@@ -2419,7 +2421,8 @@ void Message::paintCommentsButton(
+ 	auto width = g.width();
+ 
+ 	if (_comments->ripple) {
+-		p.setOpacity(st::historyPollRippleOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * st::historyPollRippleOpacity);
+ 		const auto colorOverride = &stm->msgWaveformInactive->c;
+ 		_comments->ripple->paint(
+ 			p,
+@@ -2430,7 +2433,7 @@ void Message::paintCommentsButton(
+ 		if (_comments->ripple->empty()) {
+ 			_comments->ripple.reset();
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	left += st::historyCommentsSkipLeft;
+@@ -3032,7 +3035,7 @@ void Message::paintForwardedInfo(
+ 					p.save();
+ 					p.translate(x + icon.width() / 2, y + icon.height() / 2);
+ 					p.scale(shown, shown);
+-					p.setOpacity(shown);
++					p.setOpacity(p.opacity() * shown);
+ 					icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
+ 					p.restore();
+ 				}
+diff --git a/Telegram/SourceFiles/history/view/history_view_reply.cpp b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+index 29c0efbfb77d22414c4643a9ba8d9be8c0d74d75..c88fb094be42b68d77e64e230a3fbaab566fc29a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_reply.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+@@ -294,6 +294,7 @@ void FillBackgroundEmoji(
+ 		bool quote,
+ 		const Ui::BackgroundEmojiCache &cache,
+ 		const QImage &firstGiftFrame) {
++	const auto o = p.opacity();
+ 	p.setClipRect(rect);
+ 
+ 	const auto &frames = cache.frames;
+@@ -307,7 +308,7 @@ void FillBackgroundEmoji(
+ 		if (y >= rect.height()) {
+ 			return;
+ 		}
+-		p.setOpacity(opacity);
++		p.setOpacity(o * opacity);
+ 		p.drawImage(
+ 			right - style::ConvertScale(x + (quote ? 12 : 0)),
+ 			rect.y() + y,
+@@ -339,7 +340,7 @@ void FillBackgroundEmoji(
+ 	}
+ 
+ 	p.setClipping(false);
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ }
+ 
+ Reply::Reply()
+diff --git a/Telegram/SourceFiles/history/view/history_view_service_message.cpp b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+index 819eb7efef29ef9b2da9d7c3aa8cca1ea5320d26..2cd3de227f19a54afb8b5a13dd1efa2f320d206b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_service_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "mainwidget.h"
+ #include "menu/menu_ttl_validator.h"
++#include "tele/tele_deleted.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/effects/reaction_fly_animation.h"
+ #include "ui/text/text_options.h"
+@@ -645,6 +646,8 @@ void Service::draw(Painter &p, const PaintContext &context) const {
+ 	if (isHidden()) {
+ 		return;
+ 	}
++	const auto deleted = Tele::DeletedFade(p, this);
++	Tele::PaintDeletedServiceIcon(p, context, this, g);
+ 
+ 	paintHighlight(p, context, g.height());
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp b/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
+index 685fe55f269d58ecfd044f878a5466c7cfba7abf..5ae0111089e714065b945ef64eb9130e89cd17ee 100644
+--- a/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
+@@ -249,7 +249,7 @@ void TranscribeButton::paint(
+ 				_st->bg);
+ 		} else if (state.arcLength < arc::kFullLength) {
+ 			const auto opacity = p.opacity();
+-			p.setOpacity(state.shown * (1. - opened));
++			p.setOpacity(opacity * state.shown * (1. - opened));
+ 			p.drawArc(r, state.arcFrom, state.arcLength);
+ 			p.setOpacity(opacity);
+ 		}
+@@ -292,7 +292,7 @@ void TranscribeButton::paint(
+ 	if (opened > 0.) {
+ 		if (opened != 1.) {
+ 			p.save();
+-			p.setOpacity(opened);
++			p.setOpacity(p.opacity() * opened);
+ 			p.translate(r.center());
+ 			p.scale(opened, opened);
+ 			p.translate(-r.center());
+@@ -305,7 +305,7 @@ void TranscribeButton::paint(
+ 	if (opened < 1.) {
+ 		if (opened != 0.) {
+ 			p.save();
+-			p.setOpacity(1. - opened);
++			p.setOpacity(p.opacity() * (1. - opened));
+ 			p.translate(r.center());
+ 			p.scale(1. - opened, 1. - opened);
+ 			p.translate(-r.center());
+@@ -327,7 +327,6 @@ void TranscribeButton::paint(
+ 			p.restore();
+ 		}
+ 	}
+-	p.setOpacity(1.);
+ }
+ 
+ bool TranscribeButton::hasLock() const {
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_birthday_suggestion.cpp b/Telegram/SourceFiles/history/view/media/history_view_birthday_suggestion.cpp
+index 04fb3c967a651ae1f220b3c484af2eb8a297c246..6650434b92f1338840c403626226c771e0282ce9 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_birthday_suggestion.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_birthday_suggestion.cpp
+@@ -149,11 +149,12 @@ void BirthdayTable::draw(
+ 	};
+ 
+ 	p.setPen(context.st->msgServiceFg()->c);
++	const auto o = p.opacity();
+ 	for (const auto &part : _parts) {
+-		p.setOpacity(0.7);
++		p.setOpacity(o * 0.7);
+ 		paint(part.label, part.labelLeft);
+ 
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 		paint(
+ 			part.value,
+ 			part.valueLeft,
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+index dd8d1ed51adf126f0b4c527231083847caf7453c..c8d48be2210e4938ab6f965b5975421132bf4951 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_document.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -780,7 +780,8 @@ void Document::draw(
+ 			const auto backOpacity = (loaded && !_data->uploading()) ? radialOpacity : 1.;
+ 			p.setPen(Qt::NoPen);
+ 			p.setBrush(sti->msgDateImgBg);
+-			p.setOpacity(backOpacity * p.opacity());
++			const auto o = p.opacity();
++			p.setOpacity(o * backOpacity);
+ 
+ 			{
+ 				auto hq = PainterHighQualityEnabler(p);
+@@ -795,13 +796,13 @@ void Document::draw(
+ 			const auto previous = _data->waitingForAlbum()
+ 				? &sti->historyFileThumbCancel
+ 				: nullptr;
+-			p.setOpacity(backOpacity);
++			p.setOpacity(o * backOpacity);
+ 			if (previous && radialOpacity > 0. && radialOpacity < 1.) {
+ 				PaintInterpolatedIcon(p, icon, *previous, radialOpacity, inner);
+ 			} else {
+ 				icon.paintInCenter(p, inner);
+ 			}
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 			if (radial) {
+ 				QRect rinner(inner.marginsRemoved(QMargins(st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine)));
+ 				_animation->radial.draw(p, rinner, st::msgFileRadialLine, sti->historyFileThumbRadialFg);
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+index 13c619e72f178478748c45699c8d4037534261dd..ad76a12383119b856004f9b0f5529ae6f6219da6 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+@@ -783,7 +783,8 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
+ 	}
+ 
+ 	if (revealed < 1.) {
+-		p.setOpacity(1. - revealed);
++		const auto o = p.opacity();
++		p.setOpacity(o * (1. - revealed));
+ 		if (!isRound) {
+ 			p.drawImage(rthumb, _spoiler->background);
+ 			fillImageSpoiler(p, _spoiler.get(), rthumb, context);
+@@ -795,7 +796,7 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
+ 			}
+ 			p.drawImage(rthumb.topLeft(), Images::Circle(std::move(frame)));
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 	if (context.selected()) {
+ 		if (isRound) {
+@@ -839,14 +840,15 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
+ 				(_data->loading() || _data->uploading()) ? _cancell : _savel);
+ 			p.setBrush(over ? st->msgDateImgBgOver() : st->msgDateImgBg());
+ 		}
+-		p.setOpacity(radialOpacity * p.opacity());
++		const auto o = p.opacity();
++		p.setOpacity(o * radialOpacity);
+ 
+ 		{
+ 			auto hq = PainterHighQualityEnabler(p);
+ 			p.drawEllipse(inner);
+ 		}
+ 
+-		p.setOpacity(radialOpacity);
++		p.setOpacity(o * radialOpacity);
+ 		const auto icon = [&]() -> const style::icon * {
+ 			switch (currentAction(true)) {
+ 			case Action::None:
+@@ -869,7 +871,7 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
+ 		} else if (icon) {
+ 			icon->paintInCenter(p, inner);
+ 		}
+-		p.setOpacity(radialRevealed);
++		p.setOpacity(o * radialRevealed);
+ 		if (radial) {
+ 			QRect rinner(inner.marginsRemoved(QMargins(st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine)));
+ 			if (streamedForWaiting && !_data->uploading()) {
+@@ -889,7 +891,7 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
+ 					sti->historyFileThumbRadialFg);
+ 			}
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 		if (ttlRoundTransfer) {
+ 			PaintTtlSingleViewBadge(p, inner, _realParent, context);
+ 		}
+@@ -1873,22 +1875,24 @@ void Gif::drawGrouped(
+ 	}
+ 
+ 	if (revealed < 1.) {
+-		p.setOpacity(1. - revealed);
++		const auto o = p.opacity();
++		p.setOpacity(o * (1. - revealed));
+ 		p.drawImage(geometry, _spoiler->background);
+ 		fillImageSpoiler(p, _spoiler.get(), geometry, context);
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto overlayOpacity = context.selected()
+ 		? (1. - highlightOpacity)
+ 		: highlightOpacity;
+ 	if (overlayOpacity > 0.) {
+-		p.setOpacity(overlayOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * overlayOpacity);
+ 		fillImageOverlay(p, geometry, rounding, context);
+ 		if (!context.selected()) {
+ 			fillImageOverlay(p, geometry, rounding, context);
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto paintInCenter = !_sensitiveSpoiler
+@@ -1923,14 +1927,15 @@ void Gif::drawGrouped(
+ 				(_data->loading() || _data->uploading()) ? _cancell : _savel);
+ 			p.setBrush(over ? st->msgDateImgBgOver() : st->msgDateImgBg());
+ 		}
+-		p.setOpacity(radialOpacity * p.opacity());
++		const auto o = p.opacity();
++		p.setOpacity(o * radialOpacity);
+ 
+ 		{
+ 			auto hq = PainterHighQualityEnabler(p);
+ 			p.drawEllipse(inner);
+ 		}
+ 
+-		p.setOpacity(radialOpacity);
++		p.setOpacity(o * radialOpacity);
+ 		const auto icon = [&]() -> const style::icon * {
+ 			if (_data->waitingForAlbum()) {
+ 				return &sti->historyFileThumbWaiting;
+@@ -1954,7 +1959,7 @@ void Gif::drawGrouped(
+ 				icon->paintInCenter(p, inner);
+ 			}
+ 		}
+-		p.setOpacity(radialRevealed);
++		p.setOpacity(o * radialRevealed);
+ 		if (radial) {
+ 			const auto line = st::historyGroupRadialLine;
+ 			const auto rinner = inner.marginsRemoved({ line, line, line, line });
+@@ -1975,7 +1980,7 @@ void Gif::drawGrouped(
+ 					sti->historyFileThumbRadialFg);
+ 			}
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 	if (!_smallGroupPart && !mediaEditor) {
+ 		drawCornerStatus(p, context, geometry.topLeft());
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_location.cpp b/Telegram/SourceFiles/history/view/media/history_view_location.cpp
+index 86e2285e0b217e199963cbcd7247455f737f2b07..f0db218a9a29175412b1967cae45d47635a2da0e 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_location.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_location.cpp
+@@ -449,20 +449,21 @@ void Location::draw(Painter &p, const PaintContext &context) const {
+ 	const auto paintPrevious = !mediaEditor
+ 		&& _live
+ 		&& !_live->previous.isNull();
++	const auto o = p.opacity();
+ 	auto opacity = _imageCache.isNull() ? 0. : 1.;
+ 	if (paintPrevious) {
+ 		opacity = _live->crossfade.value(opacity);
+ 		if (opacity < 1.) {
+ 			p.drawImage(rthumb.topLeft(), _live->previousCache);
+ 			if (opacity > 0.) {
+-				p.setOpacity(opacity);
++				p.setOpacity(o * opacity);
+ 			}
+ 		}
+ 	}
+ 	if (!_imageCache.isNull() && opacity > 0.) {
+ 		p.drawImage(rthumb.topLeft(), _imageCache);
+ 		if (opacity < 1.) {
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 		}
+ 	} else if (!bubble && !paintPrevious) {
+ 		Ui::PaintBubble(
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media.cpp b/Telegram/SourceFiles/history/view/media/history_view_media.cpp
+index 04c1cc566afd5cc4046a53ff5bfce912710efc8d..9b30844019e16b342ffdad07fa0f0bde01e43bdb 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_media.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_media.cpp
+@@ -393,7 +393,8 @@ void Media::drawSpoilerTag(
+ 	if (revealed == 1.) {
+ 		return;
+ 	}
+-	p.setOpacity(1. - revealed);
++	const auto o = p.opacity();
++	p.setOpacity(o * (1. - revealed));
+ 	const auto st = context.st;
+ 	const auto darken = st->msgDateImgBg()->c;
+ 	const auto fg = st->msgDateImgFg()->c;
+@@ -482,7 +483,7 @@ void Media::drawSpoilerTag(
+ 			radius,
+ 			radius);
+ 	}
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ }
+ 
+ void Media::setupSpoilerTag(std::unique_ptr<MediaSpoilerTag> &tag) const {
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp b/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp
+index 4644860e9dea091de1e045d5a0919c0f2ba05d31..5543f0a347c866c74bc49d51c991e9285652368b 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_media_common.cpp
+@@ -123,14 +123,14 @@ void PaintInterpolatedIcon(
+ 	auto hq = PainterHighQualityEnabler(p);
+ 	p.save();
+ 	p.translate(rect.center());
+-	p.setOpacity(b_ratio);
++	p.setOpacity(p.opacity() * b_ratio);
+ 	p.scale(b_ratio, b_ratio);
+ 	b.paintInCenter(p, rect.translated(-rect.center()));
+ 	p.restore();
+ 
+ 	p.save();
+ 	p.translate(rect.center());
+-	p.setOpacity(1. - b_ratio);
++	p.setOpacity(p.opacity() * (1. - b_ratio));
+ 	p.scale(1. - b_ratio, 1. - b_ratio);
+ 	a.paintInCenter(p, rect.translated(-rect.center()));
+ 	p.restore();
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media_generic.cpp b/Telegram/SourceFiles/history/view/media/history_view_media_generic.cpp
+index d0497c9aab624193b0c97106f219cd4de70a6acc..a8d17822008f71b34e2028b064b4b9c6879abf20 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_media_generic.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_media_generic.cpp
+@@ -570,11 +570,12 @@ void TextDelimeterPart::draw(
+ 		const auto stroke = st::lineWidth;
+ 		const auto top = _margins.top()
+ 			+ st::chatGiveawayPrizesWithLineTop;
+-		p.setOpacity(kAdditionalPrizesWithLineOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * kAdditionalPrizesWithLineOpacity);
+ 		p.fillRect(_margins.left(), top, fill, stroke, stm->msgDateFg);
+ 		const auto start = outerWidth - _margins.right() - fill;
+ 		p.fillRect(start, top, fill, stroke, stm->msgDateFg);
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ }
+ 
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_photo.cpp b/Telegram/SourceFiles/history/view/media/history_view_photo.cpp
+index f84badb620ec691c9dcc27f97b5888bd5db63e74..303364b617533c7d6ffee2b7ca7920b601659d5c 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_photo.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_photo.cpp
+@@ -484,10 +484,11 @@ void Photo::draw(Painter &p, const PaintContext &context) const {
+ 			p.drawImage(rthumb, _imageCache);
+ 		}
+ 		if (revealed < 1.) {
+-			p.setOpacity(1. - revealed);
++			const auto o = p.opacity();
++			p.setOpacity(o * (1. - revealed));
+ 			p.drawImage(rthumb, _spoiler->background);
+ 			fillImageSpoiler(p, _spoiler.get(), rthumb, context);
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 		}
+ 		if (context.selected()) {
+ 			fillImageOverlay(p, rthumb, rounding, context);
+@@ -523,14 +524,15 @@ void Photo::draw(Painter &p, const PaintContext &context) const {
+ 		const auto innerSize = st::msgFileLayout.thumbSize;
+ 		QRect inner(rthumb.x() + (rthumb.width() - innerSize) / 2, rthumb.y() + (rthumb.height() - innerSize) / 2, innerSize, innerSize);
+ 
+-		p.setOpacity(radialOpacity * p.opacity());
++		const auto o = p.opacity();
++		p.setOpacity(o * radialOpacity);
+ 
+ 		{
+ 			auto hq = PainterHighQualityEnabler(p);
+ 			p.drawEllipse(inner);
+ 		}
+ 
+-		p.setOpacity(radialOpacity);
++		p.setOpacity(o * radialOpacity);
+ 		if (radial || _data->loading()) {
+ 			sti->historyFileThumbCancel.paintInCenter(p, inner);
+ 		} else if (ttlCovered) {
+@@ -539,7 +541,7 @@ void Photo::draw(Painter &p, const PaintContext &context) const {
+ 		} else {
+ 			sti->historyFileThumbDownload.paintInCenter(p, inner);
+ 		}
+-		p.setOpacity(1);
++		p.setOpacity(o);
+ 		if (radial) {
+ 			QRect rinner(inner.marginsRemoved(QMargins(st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine)));
+ 			_animation->radial.draw(p, rinner, st::msgFileRadialLine, sti->historyFileThumbRadialFg);
+@@ -951,22 +953,24 @@ void Photo::drawGrouped(
+ 		p.drawPixmap(geometry, *cache);
+ 	}
+ 	if (revealed < 1.) {
+-		p.setOpacity(1. - revealed);
++		const auto o = p.opacity();
++		p.setOpacity(o * (1. - revealed));
+ 		p.drawImage(geometry, _spoiler->background);
+ 		fillImageSpoiler(p, _spoiler.get(), geometry, context);
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto overlayOpacity = context.selected()
+ 		? (1. - highlightOpacity)
+ 		: highlightOpacity;
+ 	if (overlayOpacity > 0.) {
+-		p.setOpacity(overlayOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * overlayOpacity);
+ 		fillImageOverlay(p, geometry, rounding, context);
+ 		if (!context.selected()) {
+ 			fillImageOverlay(p, geometry, rounding, context);
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto ttlCovered = _ttlCover
+@@ -1002,7 +1006,8 @@ void Photo::drawGrouped(
+ 			p.setBrush(over ? st->msgDateImgBgOver() : st->msgDateImgBg());
+ 		}
+ 
+-		p.setOpacity(backOpacity * p.opacity());
++		const auto o = p.opacity();
++		p.setOpacity(o * backOpacity);
+ 
+ 		{
+ 			auto hq = PainterHighQualityEnabler(p);
+@@ -1017,7 +1022,7 @@ void Photo::drawGrouped(
+ 		const auto previous = _data->waitingForAlbum()
+ 			? &sti->historyFileThumbCancel
+ 			: nullptr;
+-		p.setOpacity(backOpacity);
++		p.setOpacity(o * backOpacity);
+ 		const auto ttlIdle = ttlCovered
+ 			&& !radial
+ 			&& !_data->loading()
+@@ -1030,7 +1035,7 @@ void Photo::drawGrouped(
+ 		} else {
+ 			icon.paintInCenter(p, inner);
+ 		}
+-		p.setOpacity(1);
++		p.setOpacity(o);
+ 		if (radial) {
+ 			const auto line = st::historyGroupRadialLine;
+ 			const auto rinner = inner.marginsRemoved({ line, line, line, line });
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_poll.cpp b/Telegram/SourceFiles/history/view/media/history_view_poll.cpp
+index 7946a23e402a0641975276a8bee0c2dc643209cb..0f39fc31b9e542d47dd9ee18d0198bc305207816 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_poll.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_poll.cpp
+@@ -986,7 +986,8 @@ void Poll::Footer::draw(
+ 	}
+ 
+ 	if (_linkRipple && !layout.compact) {
+-		p.setOpacity(st::historyPollRippleOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * st::historyPollRippleOpacity);
+ 		_linkRipple->paint(
+ 			p,
+ 			left - st::msgPadding.left() - _linkRippleShift,
+@@ -996,7 +997,7 @@ void Poll::Footer::draw(
+ 		if (_linkRipple->empty()) {
+ 			_linkRipple.reset();
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	switch (layout.kind) {
+@@ -1275,7 +1276,8 @@ void Poll::AddOption::draw(
+ 	const auto textTop = padding.top();
+ 
+ 	if (_addOptionRipple) {
+-		p.setOpacity(st::historyPollRippleOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * st::historyPollRippleOpacity);
+ 		_addOptionRipple->paint(
+ 			p,
+ 			left - st::msgPadding.left(),
+@@ -1285,7 +1287,7 @@ void Poll::AddOption::draw(
+ 		if (_addOptionRipple->empty()) {
+ 			_addOptionRipple.reset();
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto color = stm->msgDateFg->c;
+@@ -3575,7 +3577,7 @@ void Poll::Header::paintShowSolution(
+ 		p.save();
+ 		p.translate(x + icon.width() / 2, y + icon.height() / 2);
+ 		p.scale(shown, shown);
+-		p.setOpacity(shown);
++		p.setOpacity(p.opacity() * shown);
+ 		icon.paint(p, -icon.width() / 2, -icon.height() / 2, _owner->width());
+ 		p.restore();
+ 	}
+@@ -3757,8 +3759,9 @@ void Poll::Options::paintAnswer(
+ 		: 0;
+ 	const auto barContentWidth = std::max(1, awidth - anyMediaWidth);
+ 
++	const auto o = p.opacity();
+ 	if (answer.ripple) {
+-		p.setOpacity(st::historyPollRippleOpacity);
++		p.setOpacity(o * st::historyPollRippleOpacity);
+ 		answer.ripple->paint(
+ 			p,
+ 			left - st::msgPadding.left(),
+@@ -3768,7 +3771,7 @@ void Poll::Options::paintAnswer(
+ 		if (answer.ripple->empty()) {
+ 			answer.ripple.reset();
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	const auto paintVotesCount = [&](float64 opacity = 1.) {
+@@ -3808,7 +3811,7 @@ void Poll::Options::paintAnswer(
+ 				? (textContentHeight
+ 					- (votesExtraHeight ? 0 : st::normalFont->height))
+ 				: 0);
+-		p.setOpacity(opacity);
++		p.setOpacity(o * opacity);
+ 		p.setFont(st::normalFont);
+ 		p.setPen(stm->msgDateFg);
+ 		p.drawTextLeft(
+@@ -3829,7 +3832,7 @@ void Poll::Options::paintAnswer(
+ 	if (animation) {
+ 		const auto opacity = animation->opacity.current();
+ 		if (opacity < 1.) {
+-			p.setOpacity(1. - opacity);
++			p.setOpacity(o * (1. - opacity));
+ 			paintRadio(p, answer, left, top, textPadding, context);
+ 		}
+ 		if (opacity > 0.) {
+@@ -3837,7 +3840,7 @@ void Poll::Options::paintAnswer(
+ 				int(base::SafeRound(animation->percent.current()))) + '%';
+ 			const auto percentWidth = st::historyPollPercentFont->width(
+ 				percent);
+-			p.setOpacity(opacity);
++			p.setOpacity(o * opacity);
+ 			paintPercent(
+ 				p,
+ 				percent,
+@@ -3848,7 +3851,7 @@ void Poll::Options::paintAnswer(
+ 				outerWidth,
+ 				context);
+ 			paintVotesCount(opacity);
+-			p.setOpacity(sqrt(opacity));
++			p.setOpacity(o * sqrt(opacity));
+ 			paintFilling(
+ 				p,
+ 				animation->chosen,
+@@ -3861,7 +3864,7 @@ void Poll::Options::paintAnswer(
+ 				barContentWidth,
+ 				fillingContentHeight,
+ 				context);
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 		}
+ 	} else if (!_owner->showVotes()) {
+ 		paintRadio(p, answer, left, top, textPadding, context);
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_service_box.cpp b/Telegram/SourceFiles/history/view/media/history_view_service_box.cpp
+index 9465e81d28a58bc032cb4699af8b99c2aecb5d83..fd2739ec420229909250eb97d2c0bdba106abc11 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_service_box.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_service_box.cpp
+@@ -295,7 +295,7 @@ void ServiceBox::draw(Painter &p, const PaintContext &context) const {
+ 		p.setPen(context.st->msgServiceFg());
+ 		if (_button.ripple) {
+ 			const auto opacity = p.opacity();
+-			p.setOpacity(st::historyPollRippleOpacity);
++			p.setOpacity(opacity * st::historyPollRippleOpacity);
+ 			_button.ripple->paint(
+ 				p,
+ 				0,
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_similar_channels.cpp b/Telegram/SourceFiles/history/view/media/history_view_similar_channels.cpp
+index 30d7c545dd548178c91f13b74121286022d6a01c..464e2b676024d5f5e7df488980cb5c8cd3b811c5 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_similar_channels.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_similar_channels.cpp
+@@ -214,7 +214,8 @@ void SimilarChannels::draw(Painter &p, const PaintContext &context) const {
+ 		if (channel.more) {
+ 			channel.ripple.reset();
+ 		} else if (channel.ripple) {
+-			q->setOpacity(st::historyPollRippleOpacity);
++			const auto o = q->opacity();
++			q->setOpacity(o * st::historyPollRippleOpacity);
+ 			channel.ripple->paint(
+ 				*q,
+ 				geometry.x(),
+@@ -224,7 +225,7 @@ void SimilarChannels::draw(Painter &p, const PaintContext &context) const {
+ 			if (channel.ripple->empty()) {
+ 				channel.ripple.reset();
+ 			}
+-			q->setOpacity(1.);
++			q->setOpacity(o);
+ 		}
+ 
+ 		auto pen = stm->msgBg->p;
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_theme_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_theme_document.cpp
+index 34ecdcc8ca150a44b4dee698bcd8b14b191086eb..0831b6182f9a5c08623aadc3f618cd63b0bb9361 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_theme_document.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_theme_document.cpp
+@@ -329,19 +329,20 @@ void ThemeDocument::draw(Painter &p, const PaintContext &context) const {
+ 				p.setBrush(over ? st->msgDateImgBgOver() : st->msgDateImgBg());
+ 			}
+ 
+-			p.setOpacity(radialOpacity * p.opacity());
++			const auto o = p.opacity();
++			p.setOpacity(o * radialOpacity);
+ 
+ 			{
+ 				auto hq = PainterHighQualityEnabler(p);
+ 				p.drawEllipse(inner);
+ 			}
+ 
+-			p.setOpacity(radialOpacity);
++			p.setOpacity(o * radialOpacity);
+ 			const auto &icon = (radial || _data->loading())
+ 				? sti->historyFileThumbCancel
+ 				: sti->historyFileThumbDownload;
+ 			icon.paintInCenter(p, inner);
+-			p.setOpacity(1);
++			p.setOpacity(o);
+ 			if (radial) {
+ 				QRect rinner(inner.marginsRemoved(QMargins(st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine, st::msgFileRadialLine)));
+ 				_animation->radial.draw(p, rinner, st::msgFileRadialLine, sti->historyFileThumbRadialFg);
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_todo_list.cpp b/Telegram/SourceFiles/history/view/media/history_view_todo_list.cpp
+index c1760a131cf03dd840c506f5b0a990c093972454..cc2be423b8b94c0b609667aff8a7b2ddd71e5b5e 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_todo_list.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_todo_list.cpp
+@@ -535,7 +535,8 @@ int TodoList::paintTask(
+ 		- st::historyChecklistTaskPadding.right();
+ 
+ 	if (task.ripple) {
+-		p.setOpacity(st::historyPollRippleOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * st::historyPollRippleOpacity);
+ 		task.ripple->paint(
+ 			p,
+ 			left - st::msgPadding.left(),
+@@ -545,7 +546,7 @@ int TodoList::paintTask(
+ 		if (task.ripple->empty()) {
+ 			task.ripple.reset();
+ 		}
+-		p.setOpacity(1.);
++		p.setOpacity(o);
+ 	}
+ 
+ 	if (canComplete()) {
+@@ -640,7 +641,7 @@ void TodoList::paintRadio(
+ 			radio.diameter - 2 * skip);
+ 		if (checkmark < 1.) {
+ 			p.save();
+-			p.setOpacity(checkmark);
++			p.setOpacity(o * checkmark);
+ 			p.translate(QRectF(userpic).center());
+ 			const auto ratio = 0.4 + 0.6 * checkmark;
+ 			p.scale(ratio, ratio);
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_unique_gift.cpp b/Telegram/SourceFiles/history/view/media/history_view_unique_gift.cpp
+index 81d52238bca84b48042f68b06943abb68e2f51e4..4d8573f45d6b8db05632093ffc477e276bdc2b08 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_unique_gift.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_unique_gift.cpp
+@@ -181,13 +181,14 @@ void TextBubblePart::draw(
+ 		int outerWidth) const {
+ 	auto hq = PainterHighQualityEnabler(p);
+ 	p.setPen(Qt::NoPen);
+-	p.setOpacity(0.5);
++	const auto o = p.opacity();
++	p.setOpacity(o * 0.5);
+ 	p.setBrush(_backdrop.patternColor);
+ 	const auto radius = height() / 2.;
+ 	const auto left = (outerWidth - width()) / 2;
+ 	const auto r = QRect(left, 0, width(), height());
+ 	p.drawRoundedRect(r, radius, radius);
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ 
+ 	MediaGenericTextPart::draw(p, owner, context, outerWidth);
+ }
+@@ -391,7 +392,7 @@ void ButtonPart::draw(
+ 		const auto ripple = customColors
+ 			? anim::with_alpha(fg, .3)
+ 			: context.messageStyle()->msgWaveformInactive->c;
+-		p.setOpacity(st::historyPollRippleOpacity);
++		p.setOpacity(opacity * st::historyPollRippleOpacity);
+ 		_ripple->paint(
+ 			p,
+ 			0,
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_video_message_seek.cpp b/Telegram/SourceFiles/history/view/media/history_view_video_message_seek.cpp
+index 517bdfd2754c59c1cb8bb01b81bea026e4ff48f2..c25616a9222fd2290ce77fe436ac37d5d1773687 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_video_message_seek.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_video_message_seek.cpp
+@@ -93,6 +93,7 @@ void VideoMessageSeek::paint(
+ 	if (value <= 0. && amount <= 0.) {
+ 		return;
+ 	}
++	const auto o = p.opacity();
+ 	auto hq = PainterHighQualityEnabler(p);
+ 	const auto opacity = std::clamp(amount, 0., 1.);
+ 	if (opacity > 0.) {
+@@ -113,11 +114,11 @@ void VideoMessageSeek::paint(
+ 		+ (seekInset - normalInset) * amount;
+ 	const auto arcRect = QRectF(rthumb) - Margins(stepInside);
+ 	if (opacity > 0.) {
+-		p.setOpacity(kTrackOpacity * opacity);
++		p.setOpacity(o * kTrackOpacity * opacity);
+ 		p.drawArc(arcRect, 0, arc::kFullLength);
+ 	}
+ 	const auto paintArc = [&](float64 progress, float64 alpha) {
+-		p.setOpacity(st::historyVideoMessageProgressOpacity * alpha);
++		p.setOpacity(o * st::historyVideoMessageProgressOpacity * alpha);
+ 		const auto len = std::round(arc::kFullLength
+ 			* (inTTLViewer ? (1. - progress) : -progress));
+ 		p.drawArc(arcRect, from, len);
+@@ -143,14 +144,14 @@ void VideoMessageSeek::paint(
+ 		const auto center = arcRect.center();
+ 		const auto cx = center.x() + radius * cos(angle);
+ 		const auto cy = center.y() - radius * sin(angle);
+-		p.setOpacity(opacity);
++		p.setOpacity(o * opacity);
+ 		p.setPen(Qt::NoPen);
+ 		p.setBrush(st->historyVideoMessageProgressFg());
+ 		p.drawEllipse(QPointF(cx, cy), dotSize / 2., dotSize / 2.);
+ 	}
+ 	p.setBrush(Qt::NoBrush);
+ 	p.setPen(was);
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ }
+ 
+ void VideoMessageSeek::validateShadow(QSize size) const {
+@@ -181,9 +182,10 @@ void VideoMessageSeek::paintShadow(
+ 		QRect rthumb,
+ 		float64 shown) const {
+ 	validateShadow(rthumb.size());
+-	p.setOpacity(shown);
++	const auto o = p.opacity();
++	p.setOpacity(o * shown);
+ 	p.drawImage(rthumb, _shadow);
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ }
+ 
+ void VideoMessageSeek::unloadHeavyPart() {
+diff --git a/Telegram/SourceFiles/history/view/reactions/history_view_reactions.cpp b/Telegram/SourceFiles/history/view/reactions/history_view_reactions.cpp
+index 9b85fc0e5c3ac833170da527fa638299e01be36e..415377b03fee5b7cabf1cb87af89bccc77cbb77b 100644
+--- a/Telegram/SourceFiles/history/view/reactions/history_view_reactions.cpp
++++ b/Telegram/SourceFiles/history/view/reactions/history_view_reactions.cpp
+@@ -468,6 +468,7 @@ void InlineList::paint(
+ 	const auto inbubble = (_data.flags & Data::Flag::InBubble);
+ 	const auto flipped = (_data.flags & Data::Flag::Flipped);
+ 	p.setFont(tags ? st::reactionInlineTagFont : st::semiboldFont);
++	const auto o = p.opacity();
+ 	for (const auto &button : _buttons) {
+ 		if (context.reactionInfo
+ 			&& button.animation
+@@ -525,9 +526,9 @@ void InlineList::paint(
+ 				flipped ? 0 : bubbleSkip,
+ 				0,
+ 			});
+-			paintSingleBg(p, fill, color, opacity);
++			paintSingleBg(p, fill, color, o * opacity);
+ 			if (inbubble && !chosen) {
+-				p.setOpacity(bubbleProgress);
++				p.setOpacity(o * bubbleProgress);
+ 			}
+ 		}
+ 		if (!button.custom && button.image.isNull()) {
+@@ -552,7 +553,7 @@ void InlineList::paint(
+ 				_ripple.reset();
+ 			} else {
+ 				const auto savedOpacity = p.opacity();
+-				p.setOpacity(1.);
++				p.setOpacity(o);
+ 				auto rippleColor = textFg.color();
+ 				rippleColor.setAlpha(25);
+ 				_ripple->paint(
+@@ -590,7 +591,7 @@ void InlineList::paint(
+ 			});
+ 		}
+ 		if ((tags && !button.textWidth) || bubbleProgress == 0.) {
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 			continue;
+ 		}
+ 		resolveUserpicsImage(button);
+@@ -617,7 +618,7 @@ void InlineList::paint(
+ 			p.drawText(textLeft, textTop + font->ascent, button.text);
+ 		}
+ 		if (!bubbleReady) {
+-			p.setOpacity(1.);
++			p.setOpacity(o);
+ 		}
+ 	}
+ 	if (!animations.empty() && context.reactionInfo) {
+diff --git a/Telegram/SourceFiles/iv/markdown/iv_markdown_slideshow_chrome.cpp b/Telegram/SourceFiles/iv/markdown/iv_markdown_slideshow_chrome.cpp
+index e21beff26e841e1e86dafe750dbe8e6347acd443..a443d70282aced2661fb75ab75a814b206076b1f 100644
+--- a/Telegram/SourceFiles/iv/markdown/iv_markdown_slideshow_chrome.cpp
++++ b/Telegram/SourceFiles/iv/markdown/iv_markdown_slideshow_chrome.cpp
+@@ -231,13 +231,14 @@ void PaintSlideshowDots(
+ 	const auto advance = st.dotSkip;
+ 	const auto cy = dots.core.y() + dots.core.height() / 2;
+ 	auto cx = dots.core.x() + advance / 2;
++	const auto o = p.opacity();
+ 	for (auto i = 0; i != dots.visible; ++i, cx += advance) {
+-		p.setOpacity((dots.first + i == active)
++		p.setOpacity(o * ((dots.first + i == active)
+ 			? 1.
+-			: kInactiveDotOpacity);
++			: kInactiveDotOpacity));
+ 		p.drawEllipse(cx - dot / 2, cy - dot / 2, dot, dot);
+ 	}
+-	p.setOpacity(1.);
++	p.setOpacity(o);
+ }
+ 
+ } // namespace Iv::Markdown
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 40916b3666b829d00bb2068827845c6a121c35e2..038494773a727251030814dfa4713ce30c90f754 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -631,6 +631,8 @@ void TeleSection::setupContent() {
+ 	Ui::AddSubsectionTitle(content, rpl::single(u"Messages"_q));
+ 	AddOptionToggle(content, controller(), ::Tele::kOptionMessageSeconds);
+ 	AddOptionToggle(content, controller(), ::Tele::kOptionEditHistory);
++	AddOptionToggle(content, controller(), ::Tele::kOptionKeepDeleted);
++	AddOptionToggle(content, controller(), ::Tele::kOptionDeletedIcon);
+ 	Ui::AddSkip(content);
+ 	Ui::AddDivider(content);
+ 	Ui::AddSkip(content);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cbc9e673a7289f74489c13b1c580733ea414c41b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -0,0 +1,378 @@
++#include "tele/tele_deleted.h"
++
++#include "data/data_histories.h"
++#include "data/data_media_types.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "ui/chat/chat_style.h"
++#include "ui/painter.h"
++#include "main/main_session.h"
++#include "tele/tele_options.h"
++#include "styles/style_chat.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kFadeOpacity = 0.5;
++
++using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
++
++struct Icon {
++	QImage image;
++	QRgb color = 0;
++	int size = 0;
++};
++
++struct State {
++	State();
++
++	base::flat_map<
++		not_null<Main::Session*>,
++		base::flat_map<not_null<History*>, Items>> sessions;
++	Icon icon;
++	rpl::event_stream<not_null<History*>> changes;
++	rpl::lifetime lifetime;
++};
++
++[[nodiscard]] State &Get() {
++	static State state;
++	return state;
++}
++
++void RefreshAll() {
++	for (const auto &[session, histories] : Get().sessions) {
++		for (const auto &[history, items] : histories) {
++			for (const auto &[id, item] : items) {
++				session->data().requestItemViewRefresh(item);
++			}
++		}
++	}
++}
++
++State::State() {
++	DeletedTrashIconValue(
++	) | rpl::skip(1) | rpl::on_next([] {
++		RefreshAll();
++	}, lifetime);
++}
++
++void Forget(
++		not_null<Main::Session*> session,
++		not_null<const HistoryItem*> item) {
++	auto &sessions = Get().sessions;
++	const auto i = sessions.find(session);
++	if (i == end(sessions)) {
++		return;
++	}
++	const auto history = item->history();
++	const auto j = i->second.find(history);
++	if (j == end(i->second)) {
++		return;
++	}
++	const auto k = j->second.find(item->id);
++	if (k == end(j->second) || k->second.get() != item.get()) {
++		return;
++	}
++	j->second.erase(k);
++	if (j->second.empty()) {
++		i->second.erase(j);
++	}
++	Get().changes.fire_copy(history);
++}
++
++[[nodiscard]] base::flat_map<not_null<History*>, Items> &SessionItems(
++		not_null<Main::Session*> session) {
++	auto &sessions = Get().sessions;
++	if (const auto i = sessions.find(session); i != end(sessions)) {
++		return i->second;
++	}
++	session->data().itemRemoved(
++	) | rpl::on_next([=](not_null<const HistoryItem*> item) {
++		Forget(session, item);
++	}, session->lifetime());
++	session->data().sessionDataAboutToBeCleared(
++	) | rpl::on_next([=] {
++		Get().sessions.remove(session);
++	}, session->lifetime());
++	session->lifetime().add([=] {
++		Get().sessions.remove(session);
++	});
++	return sessions[session];
++}
++
++[[nodiscard]] const Items *Find(not_null<History*> history) {
++	auto &sessions = Get().sessions;
++	const auto session = not_null<Main::Session*>(&history->session());
++	const auto i = sessions.find(session);
++	if (i == end(sessions)) {
++		return nullptr;
++	}
++	const auto j = i->second.find(history);
++	return (j != end(i->second)) ? &j->second : nullptr;
++}
++
++[[nodiscard]] bool Keepable(not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	return item->isRegular()
++		&& !item->isSending()
++		&& !item->hasFailed()
++		&& !item->isSponsored()
++		&& !item->ttlDestroyAt()
++		&& !(media && media->ttlSeconds());
++}
++
++[[nodiscard]] HistoryItem *FirstLoaded(not_null<History*> history) {
++	for (const auto &block : history->blocks) {
++		for (const auto &view : block->messages) {
++			if (view->data()->isRegular()) {
++				return view->data().get();
++			}
++		}
++	}
++	return nullptr;
++}
++
++[[nodiscard]] HistoryItem *LastLoaded(not_null<History*> history) {
++	for (const auto &block : ranges::views::reverse(history->blocks)) {
++		for (const auto &view : ranges::views::reverse(block->messages)) {
++			if (view->data()->isRegular()) {
++				return view->data().get();
++			}
++		}
++	}
++	return nullptr;
++}
++
++[[nodiscard]] int IconSize() {
++	return st::msgDateFont->height;
++}
++
++} // namespace
++
++void KeepDeleted(std::vector<not_null<HistoryItem*>> &items) {
++	if (!KeepDeletedMessages()) {
++		return;
++	}
++	auto kept = std::vector<not_null<HistoryItem*>>();
++	items.erase(ranges::remove_if(items, [&](not_null<HistoryItem*> item) {
++		if (!Keepable(item)) {
++			return false;
++		}
++		const auto history = item->history();
++		SessionItems(&history->session())[history].emplace(item->id, item);
++		kept.push_back(item);
++		return true;
++	}), end(items));
++	auto histories = base::flat_set<not_null<History*>>();
++	for (const auto &item : kept) {
++		if (item->isPinned()) {
++			item->setIsPinned(false);
++		}
++		item->history()->owner().requestItemViewRefresh(item);
++		histories.emplace(item->history());
++	}
++	for (const auto &history : histories) {
++		Get().changes.fire_copy(history);
++	}
++}
++
++bool IsKeptDeleted(not_null<const HistoryItem*> item) {
++	if (Get().sessions.empty()) {
++		return false;
++	}
++	const auto items = Find(item->history());
++	if (!items) {
++		return false;
++	}
++	const auto i = items->find(item->id);
++	return (i != end(*items)) && (i->second.get() == item.get());
++}
++
++bool DeletedIconShown(not_null<const HistoryItem*> item) {
++	return DeletedTrashIcon() && IsKeptDeleted(item);
++}
++
++int DeletedIconWidth() {
++	return IconSize() + style::ConvertScale(1);
++}
++
++int PaintDeletedIcon(QPainter &p, int right, int top) {
++	const auto size = IconSize();
++	const auto ratio = style::DevicePixelRatio();
++	const auto color = p.pen().color();
++	auto &icon = Get().icon;
++	if (icon.image.isNull()
++		|| icon.color != color.rgba()
++		|| icon.size != size * ratio) {
++		icon.color = color.rgba();
++		icon.size = size * ratio;
++		icon.image = st::menuIconDelete.instance(
++			color,
++			style::kScaleMax,
++			true
++		).scaled(
++			icon.size,
++			icon.size,
++			Qt::IgnoreAspectRatio,
++			Qt::SmoothTransformation);
++		icon.image.setDevicePixelRatio(ratio);
++	}
++	right -= DeletedIconWidth();
++	p.drawImage(
++		right,
++		top + (st::msgDateFont->height - size) / 2,
++		icon.image);
++	return right;
++}
++
++void PaintDeletedServiceIcon(
++		QPainter &p,
++		const Ui::ChatPaintContext &context,
++		not_null<const HistoryView::Element*> view,
++		QRect geometry) {
++	if (!DeletedIconShown(view->data())) {
++		return;
++	}
++	const auto size = st::msgServicePadding.top()
++		+ st::msgServiceFont->height
++		+ st::msgServicePadding.bottom();
++	const auto skip = st::msgServiceMargin.top();
++	const auto after = geometry.x() + geometry.width() + skip;
++	const auto rect = QRect(
++		((after + size <= view->width())
++			? after
++			: std::max(geometry.x() - skip - size, 0)),
++		geometry.y(),
++		size,
++		size);
++	{
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(context.st->msgServiceBg());
++		p.drawEllipse(rect);
++	}
++	const auto icon = IconSize();
++	p.setPen(context.st->msgServiceFg());
++	PaintDeletedIcon(
++		p,
++		rect.x() + (rect.width() - icon) / 2 + DeletedIconWidth(),
++		rect.y() + (rect.height() - icon) / 2);
++}
++
++std::vector<not_null<HistoryItem*>> WithKeptDeleted(
++		not_null<History*> history,
++		std::vector<not_null<HistoryItem*>> items,
++		bool older) {
++	const auto kept = Find(history);
++	if (!kept) {
++		return items;
++	}
++	const auto first = FirstLoaded(history);
++	const auto last = LastLoaded(history);
++	auto from = MsgId(0);
++	auto till = ServerMaxMsgId;
++	if (items.empty()) {
++		if (older && first) {
++			till = first->id;
++		} else if (!older && last) {
++			from = last->id;
++		}
++	} else {
++		auto lo = items.front()->id;
++		auto hi = items.front()->id;
++		for (const auto &item : items) {
++			lo = std::min(lo, item->id);
++			hi = std::max(hi, item->id);
++		}
++		const auto newest = history->lastMessage();
++		const auto bottom = newest && (newest->id <= hi);
++		from = (!older && last) ? last->id : MsgId(lo.bare - 1);
++		till = (older && first)
++			? first->id
++			: bottom
++			? ServerMaxMsgId
++			: MsgId(hi.bare + 1);
++	}
++	auto present = base::flat_set<MsgId>();
++	present.reserve(items.size());
++	for (const auto &item : items) {
++		present.emplace(item->id);
++	}
++	auto add = std::vector<not_null<HistoryItem*>>();
++	for (const auto &[id, item] : *kept) {
++		if (id > from
++			&& id < till
++			&& !item->mainView()
++			&& !present.contains(id)) {
++			add.push_back(item);
++		}
++	}
++	if (add.empty()) {
++		return items;
++	}
++	items.insert(end(items), begin(add), end(add));
++	ranges::stable_sort(items, [](
++			not_null<HistoryItem*> a,
++			not_null<HistoryItem*> b) {
++		return a->id < b->id;
++	});
++	return items;
++}
++
++std::vector<not_null<HistoryItem*>> KeptDeletedItems(
++		not_null<History*> history) {
++	auto result = std::vector<not_null<HistoryItem*>>();
++	if (const auto kept = Find(history)) {
++		result.reserve(kept->size());
++		for (const auto &[id, item] : *kept) {
++			result.push_back(item);
++		}
++	}
++	return result;
++}
++
++int KeptDeletedCount(not_null<History*> history) {
++	const auto kept = Find(history);
++	return kept ? int(kept->size()) : 0;
++}
++
++rpl::producer<> KeptDeletedChanges(not_null<History*> history) {
++	return Get().changes.events(
++	) | rpl::filter(
++		rpl::mappers::_1 == history
++	) | rpl::to_empty;
++}
++
++void ClearKeptDeleted(not_null<History*> history) {
++	const auto kept = Find(history);
++	if (!kept) {
++		return;
++	}
++	auto ids = MessageIdsList();
++	ids.reserve(kept->size());
++	for (const auto &[id, item] : *kept) {
++		ids.push_back(item->fullId());
++	}
++	history->owner().histories().deleteMessages(ids, false);
++}
++
++DeletedFade::DeletedFade(
++		QPainter &p,
++		not_null<const HistoryView::Element*> view) {
++	if (!DeletedTrashIcon() && IsKeptDeleted(view->data())) {
++		_painter = &p;
++		_opacity = p.opacity();
++		p.setOpacity(_opacity * kFadeOpacity);
++	}
++}
++
++DeletedFade::~DeletedFade() {
++	if (_painter) {
++		_painter->setOpacity(_opacity);
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..20baf8a0dc9712f6f972ba8a6f0e9f5b9348877f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++class History;
++class HistoryItem;
++
++namespace HistoryView {
++class Element;
++} // namespace HistoryView
++
++namespace Ui {
++struct ChatPaintContext;
++} // namespace Ui
++
++namespace Tele {
++
++void KeepDeleted(std::vector<not_null<HistoryItem*>> &items);
++[[nodiscard]] bool IsKeptDeleted(not_null<const HistoryItem*> item);
++[[nodiscard]] bool DeletedIconShown(not_null<const HistoryItem*> item);
++[[nodiscard]] int DeletedIconWidth();
++int PaintDeletedIcon(QPainter &p, int right, int top);
++void PaintDeletedServiceIcon(
++	QPainter &p,
++	const Ui::ChatPaintContext &context,
++	not_null<const HistoryView::Element*> view,
++	QRect geometry);
++
++[[nodiscard]] std::vector<not_null<HistoryItem*>> WithKeptDeleted(
++	not_null<History*> history,
++	std::vector<not_null<HistoryItem*>> items,
++	bool older);
++
++[[nodiscard]] std::vector<not_null<HistoryItem*>> KeptDeletedItems(
++	not_null<History*> history);
++[[nodiscard]] int KeptDeletedCount(not_null<History*> history);
++[[nodiscard]] rpl::producer<> KeptDeletedChanges(not_null<History*> history);
++void ClearKeptDeleted(not_null<History*> history);
++
++class DeletedFade final {
++public:
++	DeletedFade(QPainter &p, not_null<const HistoryView::Element*> view);
++	DeletedFade(const DeletedFade &) = delete;
++	DeletedFade &operator=(const DeletedFade &) = delete;
++	~DeletedFade();
++
++private:
++	QPainter *_painter = nullptr;
++	float64 _opacity = 1.;
++
++};
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_deleted_section.cpp b/Telegram/SourceFiles/tele/tele_deleted_section.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fe513fcb98679649b20db8188701627b2d01c03
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_deleted_section.cpp
+@@ -0,0 +1,774 @@
++#include "tele/tele_deleted_section.h"
++
++#include "data/data_peer_values.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_view_swipe_back_session.h"
++#include "history/view/history_view_top_bar_widget.h"
++#include "main/main_session.h"
++#include "tele/tele_deleted.h"
++#include "tele/tele_options.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/chat/chat_style.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/elastic_scroll.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/shadow.h"
++#include "ui/ui_utility.h"
++#include "window/window_adaptive.h"
++#include "window/window_session_controller.h"
++#include "styles/style_chat.h"
++#include "styles/style_chat_helpers.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_window.h"
++
++namespace Tele {
++namespace {
++
++using namespace HistoryView;
++
++[[nodiscard]] QString CountText(int count) {
++	return (count == 1)
++		? u"1 deleted message"_q
++		: u"%1 deleted messages"_q.arg(count);
++}
++
++void ConfirmClear(
++		not_null<Window::SessionController*> controller,
++		not_null<History*> history) {
++	const auto count = KeptDeletedCount(history);
++	if (!count) {
++		return;
++	}
++	const auto weak = base::make_weak(history.get());
++	controller->show(Ui::MakeConfirmBox({
++		.text = u"Clear %1 from this chat? "
++			"They were kept only on this device."_q.arg(CountText(count)),
++		.confirmed = [=](Fn<void()> &&close) {
++			close();
++			if (const auto strong = weak.get()) {
++				ClearKeptDeleted(strong);
++			}
++		},
++		.confirmText = u"Clear"_q,
++		.confirmStyle = &st::attentionBoxButton,
++	}));
++}
++
++class DeletedWidget final
++	: public Window::SectionWidget
++	, private HistoryView::WindowListDelegate {
++public:
++	DeletedWidget(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller,
++		not_null<History*> history);
++
++	Dialogs::RowDescriptor activeChat() const override;
++
++	bool hasTopBarShadow() const override {
++		return true;
++	}
++
++	QPixmap grabForShowAnimation(
++		const Window::SectionSlideParams &params) override;
++
++	bool showInternal(
++		not_null<Window::SectionMemento*> memento,
++		const Window::SectionShow &params) override;
++	std::shared_ptr<Window::SectionMemento> createMemento() override;
++
++	void setInternalState(
++		const QRect &geometry,
++		not_null<DeletedMemento*> memento);
++
++	bool floatPlayerHandleWheelEvent(QEvent *e) override;
++	QRect floatPlayerAvailableRect() override;
++
++	Context listContext() override;
++	bool listScrollTo(int top, bool syntetic = true) override;
++	void listCancelRequest() override;
++	void listDeleteRequest() override;
++	void listTryProcessKeyInput(not_null<QKeyEvent*> e) override;
++	rpl::producer<Data::MessagesSlice> listSource(
++		Data::MessagePosition aroundId,
++		int limitBefore,
++		int limitAfter) override;
++	bool listAllowsMultiSelect() override;
++	bool listIsItemGoodForSelection(not_null<HistoryItem*> item) override;
++	bool listIsLessInOrder(
++		not_null<HistoryItem*> first,
++		not_null<HistoryItem*> second) override;
++	void listSelectionChanged(SelectedItems &&items) override;
++	void listMarkReadTill(not_null<HistoryItem*> item) override;
++	void listMarkContentsRead(
++		const base::flat_set<not_null<HistoryItem*>> &items) override;
++	MessagesBarData listMessagesBar(
++		const std::vector<not_null<Element*>> &elements,
++		bool markLastAsRead) override;
++	void listContentRefreshed() override;
++	void listUpdateDateLink(
++		ClickHandlerPtr &link,
++		not_null<Element*> view) override;
++	bool listElementHideReply(not_null<const Element*> view) override;
++	bool listElementShownUnread(not_null<const Element*> view) override;
++	bool listIsGoodForAroundPosition(
++		not_null<const Element*> view) override;
++	void listSendBotCommand(
++		const QString &command,
++		const FullMsgId &context) override;
++	void listSearch(
++		const QString &query,
++		const FullMsgId &context) override;
++	void listHandleViaClick(not_null<UserData*> bot) override;
++	not_null<Ui::ChatTheme*> listChatTheme() override;
++	CopyRestrictionType listCopyRestrictionType(HistoryItem *item) override;
++	CopyRestrictionType listCopyMediaRestrictionType(
++		not_null<HistoryItem*> item) override;
++	CopyRestrictionType listSelectRestrictionType() override;
++	auto listAllowedReactionsValue()
++		-> rpl::producer<Data::AllowedReactions> override;
++	void listShowPremiumToast(not_null<DocumentData*> document) override;
++	void listOpenPhoto(
++		not_null<PhotoData*> photo,
++		FullMsgId context) override;
++	void listOpenDocument(
++		not_null<DocumentData*> document,
++		FullMsgId context,
++		bool showInMediaView) override;
++	void listPaintEmpty(
++		Painter &p,
++		const Ui::ChatPaintContext &context) override;
++	QString listElementAuthorRank(not_null<const Element*> view) override;
++	bool listElementHideTopicButton(not_null<const Element*> view) override;
++	History *listTranslateHistory() override;
++	void listAddTranslatedItems(
++		not_null<TranslateTracker*> tracker) override;
++	Ui::ElasticScroll *listScrollArea() const override;
++	bool listThanosEffectEnabled() const override;
++
++private:
++	void resizeEvent(QResizeEvent *e) override;
++	void paintEvent(QPaintEvent *e) override;
++
++	void showAnimatedHook(
++		const Window::SectionSlideParams &params) override;
++	void showFinishedHook() override;
++	void doSetInnerFocus() override;
++	void checkActivation() override;
++
++	void onScroll();
++	void updateInnerVisibleArea();
++	void updateControlsGeometry();
++	void updateAdaptiveLayout();
++	void saveState(not_null<DeletedMemento*> memento);
++	void restoreState(not_null<DeletedMemento*> memento);
++
++	void setupSearch();
++	void cancelSearch();
++	void scheduleRefresh();
++	void refresh();
++	void setMessagesCount(int count);
++	[[nodiscard]] Data::MessagesSlice buildSlice(
++		Data::MessagePosition aroundId) const;
++
++	void confirmDeleteSelected();
++	void clearSelected();
++	void recountChatWidth();
++
++	const not_null<History*> _history;
++	std::shared_ptr<Ui::ChatTheme> _theme;
++	QPointer<ListWidget> _inner;
++	object_ptr<TopBarWidget> _topBar;
++	object_ptr<Ui::PlainShadow> _topBarShadow;
++
++	bool _skipScrollEvent = false;
++	std::unique_ptr<Ui::ElasticScroll> _scroll;
++	std::unique_ptr<Ui::FlatButton> _clearButton;
++
++	rpl::event_stream<> _refreshes;
++	QString _query;
++	int _messagesCount = -1;
++	bool _refreshScheduled = false;
++
++};
++
++DeletedWidget::DeletedWidget(
++	QWidget *parent,
++	not_null<Window::SessionController*> controller,
++	not_null<History*> history)
++: Window::SectionWidget(parent, controller, history->peer)
++, HistoryView::WindowListDelegate(controller)
++, _history(history)
++, _topBar(this, controller)
++, _topBarShadow(this)
++, _scroll(std::make_unique<Ui::ElasticScroll>(
++	this,
++	controller->chatStyle()->value(lifetime(), st::historyScroll)))
++, _clearButton(std::make_unique<Ui::FlatButton>(
++	this,
++	u"Clear all"_q.toUpper(),
++	st::historyComposeButton)) {
++	controller->chatStyle()->paletteChanged(
++	) | rpl::on_next([=] {
++		_scroll->updateBars();
++	}, _scroll->lifetime());
++
++	Window::ChatThemeValueFromPeer(
++		controller,
++		history->peer
++	) | rpl::on_next([=](std::shared_ptr<Ui::ChatTheme> &&theme) {
++		_theme = std::move(theme);
++		controller->setChatStyleTheme(_theme);
++	}, lifetime());
++
++	_topBar->setActiveChat(
++		TopBarWidget::ActiveChat{
++			.key = _history,
++			.section = Dialogs::EntryState::Section::Pinned,
++		},
++		nullptr);
++
++	_topBar->move(0, 0);
++	_topBar->resizeToWidth(width());
++	_topBar->show();
++
++	_topBar->deleteSelectionRequest(
++	) | rpl::on_next([=] {
++		confirmDeleteSelected();
++	}, _topBar->lifetime());
++	_topBar->clearSelectionRequest(
++	) | rpl::on_next([=] {
++		clearSelected();
++	}, _topBar->lifetime());
++	setupSearch();
++
++	_topBarShadow->raise();
++	controller->adaptive().value(
++	) | rpl::on_next([=] {
++		updateAdaptiveLayout();
++	}, lifetime());
++
++	_scroll->setHandleTouch(false);
++	_inner = _scroll->setOwnedWidget(object_ptr<ListWidget>(
++		this,
++		&controller->session(),
++		static_cast<ListDelegate*>(this)));
++	_inner->lower();
++	_scroll->move(0, _topBar->height());
++	_scroll->show();
++	_scroll->setOverscrollBg(QColor(0, 0, 0, 0));
++	_scroll->setOverscrollEdges([=] {
++		return _inner->loadedAtTopKnown() && _inner->loadedAtTop();
++	}, [=] {
++		return _inner->loadedAtBottomKnown() && _inner->loadedAtBottom();
++	});
++	_scroll->scrolls(
++	) | rpl::on_next([=] {
++		onScroll();
++	}, lifetime());
++
++	_inner->scrollKeyEvents(
++	) | rpl::on_next([=](not_null<QKeyEvent*> e) {
++		_scroll->keyPressEvent(e);
++	}, lifetime());
++
++	_clearButton->setClickedCallback([=] {
++		ConfirmClear(controller, _history);
++	});
++
++	KeptDeletedChanges(
++		_history
++	) | rpl::on_next([=] {
++		scheduleRefresh();
++	}, lifetime());
++	if (const auto count = KeptDeletedCount(_history)) {
++		setMessagesCount(count);
++	} else {
++		scheduleRefresh();
++	}
++
++	Window::SetupSwipeBackSection(this, _scroll.get(), _inner);
++}
++
++void DeletedWidget::setupSearch() {
++	_topBar->searchRequest(
++	) | rpl::on_next([=] {
++		_topBar->toggleSearch(true, anim::type::normal);
++	}, _topBar->lifetime());
++	_topBar->searchCancelled(
++	) | rpl::on_next([=] {
++		cancelSearch();
++	}, _topBar->lifetime());
++	_topBar->searchQuery(
++	) | rpl::on_next([=](const QString &query) {
++		const auto now = query.trimmed();
++		if (_query != now) {
++			_query = now;
++			_refreshes.fire({});
++		}
++	}, _topBar->lifetime());
++}
++
++void DeletedWidget::cancelSearch() {
++	_topBar->searchClear();
++	_topBar->toggleSearch(false, anim::type::normal);
++	doSetInnerFocus();
++}
++
++void DeletedWidget::scheduleRefresh() {
++	if (_refreshScheduled) {
++		return;
++	}
++	_refreshScheduled = true;
++	crl::on_main(this, [=] {
++		_refreshScheduled = false;
++		refresh();
++	});
++}
++
++void DeletedWidget::refresh() {
++	const auto count = KeptDeletedCount(_history);
++	if (!count) {
++		controller()->showBackFromStack();
++		return;
++	}
++	setMessagesCount(count);
++	_refreshes.fire({});
++}
++
++void DeletedWidget::setMessagesCount(int count) {
++	if (_messagesCount == count) {
++		return;
++	}
++	_messagesCount = count;
++	_topBar->setCustomTitle(CountText(count));
++}
++
++Data::MessagesSlice DeletedWidget::buildSlice(
++		Data::MessagePosition aroundId) const {
++	auto items = KeptDeletedItems(_history);
++	if (!_query.isEmpty()) {
++		const auto skip = [&](not_null<HistoryItem*> item) {
++			return !item->originalText().text.contains(
++				_query,
++				Qt::CaseInsensitive);
++		};
++		items.erase(ranges::remove_if(items, skip), end(items));
++	}
++	auto result = Data::MessagesSlice();
++	const auto size = int(items.size());
++	result.fullCount = size;
++	result.skippedBefore = result.skippedAfter = 0;
++	if (!size) {
++		return result;
++	}
++	const auto around = (aroundId.fullId.msg > 0)
++		? aroundId.fullId.msg
++		: (ServerMaxMsgId - 1);
++	const auto i = ranges::find_if(items, [&](not_null<HistoryItem*> item) {
++		return item->id >= around;
++	});
++	result.nearestToAround = ((i != end(items)) ? *i : items.back())->fullId();
++	result.ids.reserve(size);
++	for (const auto &item : items) {
++		result.ids.push_back(item->fullId());
++	}
++	return result;
++}
++
++void DeletedWidget::updateAdaptiveLayout() {
++	_topBarShadow->moveToLeft(
++		controller()->adaptive().isOneColumn() ? 0 : st::lineWidth,
++		_topBar->height());
++}
++
++Dialogs::RowDescriptor DeletedWidget::activeChat() const {
++	return {
++		_history,
++		FullMsgId(_history->peer->id, ShowAtUnreadMsgId)
++	};
++}
++
++QPixmap DeletedWidget::grabForShowAnimation(
++		const Window::SectionSlideParams &params) {
++	_topBar->updateControlsVisibility();
++	if (params.withTopBarShadow) _topBarShadow->hide();
++	auto result = Ui::GrabWidget(this);
++	if (params.withTopBarShadow) _topBarShadow->show();
++	return result;
++}
++
++void DeletedWidget::checkActivation() {
++	_inner->checkActivation();
++}
++
++void DeletedWidget::doSetInnerFocus() {
++	if (!_topBar->searchSetFocus()) {
++		_inner->setFocus();
++	}
++}
++
++bool DeletedWidget::showInternal(
++		not_null<Window::SectionMemento*> memento,
++		const Window::SectionShow &params) {
++	if (const auto deleted = dynamic_cast<DeletedMemento*>(memento.get())) {
++		if (deleted->history() == _history) {
++			restoreState(deleted);
++			return true;
++		}
++	}
++	return false;
++}
++
++void DeletedWidget::setInternalState(
++		const QRect &geometry,
++		not_null<DeletedMemento*> memento) {
++	setGeometry(geometry);
++	Ui::SendPendingMoveResizeEvents(this);
++	restoreState(memento);
++}
++
++std::shared_ptr<Window::SectionMemento> DeletedWidget::createMemento() {
++	auto result = std::make_shared<DeletedMemento>(_history);
++	saveState(result.get());
++	return result;
++}
++
++void DeletedWidget::saveState(not_null<DeletedMemento*> memento) {
++	_inner->saveState(memento->list());
++}
++
++void DeletedWidget::restoreState(not_null<DeletedMemento*> memento) {
++	_inner->restoreState(memento->list());
++}
++
++void DeletedWidget::resizeEvent(QResizeEvent *e) {
++	if (!width() || !height()) {
++		return;
++	}
++	recountChatWidth();
++	updateControlsGeometry();
++}
++
++void DeletedWidget::recountChatWidth() {
++	auto layout = (width() < st::adaptiveChatWideWidth)
++		? Window::Adaptive::ChatLayout::Normal
++		: Window::Adaptive::ChatLayout::Wide;
++	controller()->adaptive().setChatLayout(layout);
++}
++
++void DeletedWidget::updateControlsGeometry() {
++	const auto contentWidth = width();
++
++	const auto newScrollTop = _scroll->isHidden()
++		? std::nullopt
++		: base::make_optional(_scroll->scrollTop() + takeTopDelta());
++	_topBar->resizeToWidth(contentWidth);
++	_topBarShadow->resize(contentWidth, st::lineWidth);
++
++	const auto bottom = height() - _clearButton->height();
++	_clearButton->resizeToWidth(contentWidth);
++	_clearButton->move(0, bottom);
++	const auto top = _topBar->height();
++	const auto scrollSize = QSize(contentWidth, bottom - top);
++	if (_scroll->size() != scrollSize) {
++		_skipScrollEvent = true;
++		_scroll->resize(scrollSize);
++		_inner->resizeToWidth(scrollSize.width(), _scroll->height());
++		_skipScrollEvent = false;
++	}
++	_scroll->move(0, top);
++	if (!_scroll->isHidden()) {
++		if (newScrollTop) {
++			_scroll->scrollToY(*newScrollTop);
++		}
++		updateInnerVisibleArea();
++	}
++}
++
++void DeletedWidget::paintEvent(QPaintEvent *e) {
++	if (animatingShow()) {
++		SectionWidget::paintEvent(e);
++		return;
++	} else if (controller()->contentOverlapped(this, e)) {
++		return;
++	}
++
++	const auto aboveHeight = _topBar->height();
++	const auto bg = e->rect().intersected(
++		QRect(0, aboveHeight, width(), height() - aboveHeight));
++	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
++}
++
++void DeletedWidget::onScroll() {
++	if (_skipScrollEvent) {
++		return;
++	}
++	updateInnerVisibleArea();
++}
++
++void DeletedWidget::updateInnerVisibleArea() {
++	const auto scrollTop = _scroll->scrollTop();
++	_inner->setVisibleTopBottom(scrollTop, scrollTop + _scroll->height());
++}
++
++void DeletedWidget::showAnimatedHook(
++		const Window::SectionSlideParams &params) {
++	_topBar->setAnimatingMode(true);
++	if (params.withTopBarShadow) {
++		_topBarShadow->show();
++	}
++}
++
++void DeletedWidget::showFinishedHook() {
++	_topBar->setAnimatingMode(false);
++	_inner->showFinished();
++}
++
++bool DeletedWidget::floatPlayerHandleWheelEvent(QEvent *e) {
++	return _scroll->viewportEvent(e);
++}
++
++QRect DeletedWidget::floatPlayerAvailableRect() {
++	return mapToGlobal(_scroll->geometry());
++}
++
++Context DeletedWidget::listContext() {
++	return Context::Pinned;
++}
++
++bool DeletedWidget::listScrollTo(int top, bool syntetic) {
++	top = std::clamp(top, 0, _scroll->scrollTopMax());
++	if (_scroll->scrollTop() == top) {
++		updateInnerVisibleArea();
++		return false;
++	}
++	_scroll->scrollToY(top);
++	return true;
++}
++
++void DeletedWidget::listCancelRequest() {
++	if (_inner && !_inner->getSelectedIds().empty()) {
++		clearSelected();
++		return;
++	} else if (_topBar->searchMode()) {
++		cancelSearch();
++		return;
++	}
++	controller()->showBackFromStack();
++}
++
++void DeletedWidget::listDeleteRequest() {
++	confirmDeleteSelected();
++}
++
++void DeletedWidget::listTryProcessKeyInput(not_null<QKeyEvent*> e) {
++}
++
++rpl::producer<Data::MessagesSlice> DeletedWidget::listSource(
++		Data::MessagePosition aroundId,
++		int limitBefore,
++		int limitAfter) {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		_refreshes.events()
++	) | rpl::map([=] {
++		return buildSlice(aroundId);
++	});
++}
++
++bool DeletedWidget::listAllowsMultiSelect() {
++	return true;
++}
++
++bool DeletedWidget::listIsItemGoodForSelection(
++		not_null<HistoryItem*> item) {
++	return item->canBeSelected();
++}
++
++bool DeletedWidget::listIsLessInOrder(
++		not_null<HistoryItem*> first,
++		not_null<HistoryItem*> second) {
++	return first->id < second->id;
++}
++
++void DeletedWidget::listSelectionChanged(SelectedItems &&items) {
++	auto state = TopBarWidget::SelectedState();
++	state.count = items.size();
++	for (const auto &item : items) {
++		if (item.canDelete) {
++			++state.canDeleteCount;
++		}
++	}
++	_topBar->showSelected(state);
++}
++
++void DeletedWidget::listMarkReadTill(not_null<HistoryItem*> item) {
++}
++
++void DeletedWidget::listMarkContentsRead(
++	const base::flat_set<not_null<HistoryItem*>> &items) {
++}
++
++MessagesBarData DeletedWidget::listMessagesBar(
++		const std::vector<not_null<Element*>> &elements,
++		bool markLastAsRead) {
++	return {};
++}
++
++void DeletedWidget::listContentRefreshed() {
++}
++
++void DeletedWidget::listUpdateDateLink(
++	ClickHandlerPtr &link,
++	not_null<Element*> view) {
++}
++
++bool DeletedWidget::listElementHideReply(not_null<const Element*> view) {
++	return false;
++}
++
++bool DeletedWidget::listElementShownUnread(not_null<const Element*> view) {
++	return false;
++}
++
++bool DeletedWidget::listIsGoodForAroundPosition(
++		not_null<const Element*> view) {
++	return true;
++}
++
++void DeletedWidget::listSendBotCommand(
++	const QString &command,
++	const FullMsgId &context) {
++}
++
++void DeletedWidget::listSearch(
++		const QString &query,
++		const FullMsgId &context) {
++	const auto inChat = _history->peer->isUser()
++		? Dialogs::Key()
++		: Dialogs::Key(_history);
++	controller()->searchMessages(query, inChat);
++}
++
++void DeletedWidget::listHandleViaClick(not_null<UserData*> bot) {
++}
++
++not_null<Ui::ChatTheme*> DeletedWidget::listChatTheme() {
++	return _theme.get();
++}
++
++CopyRestrictionType DeletedWidget::listCopyRestrictionType(
++		HistoryItem *item) {
++	return CopyRestrictionTypeFor(_history->peer, item);
++}
++
++CopyRestrictionType DeletedWidget::listCopyMediaRestrictionType(
++		not_null<HistoryItem*> item) {
++	return CopyMediaRestrictionTypeFor(_history->peer, item);
++}
++
++CopyRestrictionType DeletedWidget::listSelectRestrictionType() {
++	return SelectRestrictionTypeFor(_history->peer);
++}
++
++auto DeletedWidget::listAllowedReactionsValue()
++-> rpl::producer<Data::AllowedReactions> {
++	return Data::PeerAllowedReactionsValue(_history->peer);
++}
++
++void DeletedWidget::listShowPremiumToast(not_null<DocumentData*> document) {
++}
++
++void DeletedWidget::listOpenPhoto(
++		not_null<PhotoData*> photo,
++		FullMsgId context) {
++	controller()->openPhoto(photo, { .id = context });
++}
++
++void DeletedWidget::listOpenDocument(
++		not_null<DocumentData*> document,
++		FullMsgId context,
++		bool showInMediaView) {
++	controller()->openDocument(document, showInMediaView, { .id = context });
++}
++
++void DeletedWidget::listPaintEmpty(
++	Painter &p,
++	const Ui::ChatPaintContext &context) {
++}
++
++QString DeletedWidget::listElementAuthorRank(not_null<const Element*> view) {
++	return {};
++}
++
++bool DeletedWidget::listElementHideTopicButton(
++		not_null<const Element*> view) {
++	return true;
++}
++
++History *DeletedWidget::listTranslateHistory() {
++	return nullptr;
++}
++
++void DeletedWidget::listAddTranslatedItems(
++	not_null<TranslateTracker*> tracker) {
++}
++
++Ui::ElasticScroll *DeletedWidget::listScrollArea() const {
++	return _scroll.get();
++}
++
++bool DeletedWidget::listThanosEffectEnabled() const {
++	return false;
++}
++
++void DeletedWidget::confirmDeleteSelected() {
++	ConfirmDeleteSelectedItems(_inner);
++}
++
++void DeletedWidget::clearSelected() {
++	_inner->cancelSelection();
++}
++
++} // namespace
++
++DeletedMemento::DeletedMemento(not_null<History*> history)
++: _history(history) {
++}
++
++object_ptr<Window::SectionWidget> DeletedMemento::createWidget(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller,
++		Window::Column column,
++		const QRect &geometry) {
++	if (column == Window::Column::Third) {
++		return nullptr;
++	}
++	auto result = object_ptr<DeletedWidget>(parent, controller, _history);
++	result->setInternalState(geometry, this);
++	return result;
++}
++
++void AddDeletedActions(
++		not_null<Window::SessionController*> controller,
++		Data::Thread *thread,
++		const Ui::Menu::MenuCallback &addAction) {
++	const auto history = thread ? thread->asHistory() : nullptr;
++	if (!history || !KeepDeletedMessages()) {
++		return;
++	}
++	const auto count = KeptDeletedCount(history);
++	if (!count) {
++		return;
++	}
++	addAction(u"Deleted messages (%1)"_q.arg(count), [=] {
++		controller->showSection(std::make_shared<DeletedMemento>(history));
++	}, &st::menuIconDelete);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_deleted_section.h b/Telegram/SourceFiles/tele/tele_deleted_section.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0b0a838ea4bccb09be3b094533eb0016acfde00
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_deleted_section.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++#include "window/section_widget.h"
++#include "window/section_memento.h"
++#include "history/view/history_view_list_widget.h"
++
++class History;
++
++namespace Data {
++class Thread;
++} // namespace Data
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++class DeletedMemento final : public Window::SectionMemento {
++public:
++	explicit DeletedMemento(not_null<History*> history);
++
++	object_ptr<Window::SectionWidget> createWidget(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller,
++		Window::Column column,
++		const QRect &geometry) override;
++
++	[[nodiscard]] not_null<History*> history() const {
++		return _history;
++	}
++	[[nodiscard]] not_null<HistoryView::ListMemento*> list() {
++		return &_list;
++	}
++
++private:
++	const not_null<History*> _history;
++	HistoryView::ListMemento _list;
++
++};
++
++void AddDeletedActions(
++	not_null<Window::SessionController*> controller,
++	Data::Thread *thread,
++	const Ui::Menu::MenuCallback &addAction);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 9cef8b470636b2b4b3152c28e7c5ac37b04ebb23..2cacce9fd80aa5996866375a8d732e509ef83ccf 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -17,6 +17,8 @@ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionIgnoredUsers[] = "tele-ignored-users";
+ const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionEditHistory[] = "tele-edit-history";
++const char kOptionKeepDeleted[] = "tele-keep-deleted";
++const char kOptionDeletedIcon[] = "tele-deleted-icon";
+ const char kOptionServerUrl[] = "tele-server-url";
+ const char kOptionTitleTemplate[] = "tele-title";
+ 
+@@ -121,6 +123,21 @@ base::options::toggle EditHistoryOption({
+ 		"to see every version. Kept in memory only.",
+ });
+ 
++base::options::toggle KeepDeletedOption({
++	.id = kOptionKeepDeleted,
++	.name = "Keep deleted messages",
++	.description = "Messages deleted by others or from your other "
++		"devices stay in the chat, marked as deleted, until tele "
++		"restarts. Deleting one here removes it from tele only.",
++});
++
++base::options::toggle DeletedIconOption({
++	.id = kOptionDeletedIcon,
++	.name = "Mark with a trash icon instead of fading",
++	.description = "Show kept deleted messages as usual, with a trash "
++		"icon next to the time.",
++});
++
+ base::options::option<QString> ServerUrlOption({
+ 	.id = kOptionServerUrl,
+ 	.name = "tele server",
+@@ -248,6 +265,24 @@ rpl::producer<bool> EditHistoryValue() {
+ 	});
+ }
+ 
++bool KeepDeletedMessages() {
++	return KeepDeletedOption.value();
++}
++
++bool DeletedTrashIcon() {
++	return DeletedIconOption.value();
++}
++
++rpl::producer<bool> DeletedTrashIconValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		DeletedIconOption.changes()
++	) | rpl::map([] {
++		return DeletedIconOption.value();
++	});
++}
++
+ QString ServerUrl() {
+ 	return ServerUrlOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 7dbbf295f7eaf3c43ead8513a59388a92c10f78c..5a4ff881e9e019daad2c6e1b559d96eae3f02641 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -15,6 +15,8 @@ extern const char kOptionHideIgnored[];
+ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionMessageSeconds[];
+ extern const char kOptionEditHistory[];
++extern const char kOptionKeepDeleted[];
++extern const char kOptionDeletedIcon[];
+ extern const char kOptionServerUrl[];
+ extern const char kOptionTitleTemplate[];
+ 
+@@ -37,6 +39,9 @@ void SetIgnoredList(const QString &value);
+ [[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] bool EditHistory();
+ [[nodiscard]] rpl::producer<bool> EditHistoryValue();
++[[nodiscard]] bool KeepDeletedMessages();
++[[nodiscard]] bool DeletedTrashIcon();
++[[nodiscard]] rpl::producer<bool> DeletedTrashIconValue();
+ [[nodiscard]] QString ServerUrl();
+ void SetServerUrl(const QString &url);
+ [[nodiscard]] rpl::producer<QString> ServerUrlValue();
+diff --git a/Telegram/SourceFiles/ui/chat/unsupported_notice.cpp b/Telegram/SourceFiles/ui/chat/unsupported_notice.cpp
+index 8483332af52e670b72972ab6dcbfd5e319e27b5f..57b2d4634b33f0ff3afe1458f1fe8f80927bdd96 100644
+--- a/Telegram/SourceFiles/ui/chat/unsupported_notice.cpp
++++ b/Telegram/SourceFiles/ui/chat/unsupported_notice.cpp
+@@ -177,7 +177,7 @@ void UnsupportedNoticeCard::paintColored(
+ 		auto clip = QPainterPath();
+ 		clip.addRoundedRect(QRectF(button), buttonRadius, buttonRadius);
+ 		p.setClipPath(clip, Qt::IntersectClip);
+-		p.setOpacity(st::historyPollRippleOpacity);
++		p.setOpacity(p.opacity() * st::historyPollRippleOpacity);
+ 		p.translate(button.topLeft());
+ 		ripple->paint(
+ 			p,
+diff --git a/Telegram/SourceFiles/ui/effects/ministar_particles.cpp b/Telegram/SourceFiles/ui/effects/ministar_particles.cpp
+index e57739b8f3e91216809e024233e6966b914dcfa5..ada03340eb53992850d62ac500db2bfb177fd02c 100644
+--- a/Telegram/SourceFiles/ui/effects/ministar_particles.cpp
++++ b/Telegram/SourceFiles/ui/effects/ministar_particles.cpp
+@@ -212,7 +212,7 @@ void StarParticles::paint(
+ 			/ cache.devicePixelRatio() * particle.size;
+ 
+ 		p.save();
+-		p.setOpacity(particle.alpha);
++		p.setOpacity(p.opacity() * particle.alpha);
+ 		p.translate(x, y);
+ 		p.rotate(particle.rotation);
+ 		p.drawImage(
+diff --git a/Telegram/SourceFiles/ui/effects/unique_gift_message_bubble.cpp b/Telegram/SourceFiles/ui/effects/unique_gift_message_bubble.cpp
+index 22802623b8129b96684eae30ee88a597ebf8e7f5..b0c114063480e5f0a6d3a27dddab7aeee079752c 100644
+--- a/Telegram/SourceFiles/ui/effects/unique_gift_message_bubble.cpp
++++ b/Telegram/SourceFiles/ui/effects/unique_gift_message_bubble.cpp
+@@ -261,7 +261,8 @@ void Paint(
+ 		auto hq = PainterHighQualityEnabler(p);
+ 		p.setPen(Qt::NoPen);
+ 		p.setBrush(Qt::white);
+-		p.setOpacity(kFillOpacity);
++		const auto o = p.opacity();
++		p.setOpacity(o * kFillOpacity);
+ 		p.drawPath(path);
+ 		p.setBrush(Qt::NoBrush);
+ 		p.setPen(QPen(
+@@ -270,7 +271,7 @@ void Paint(
+ 			Qt::SolidLine,
+ 			Qt::RoundCap,
+ 			Qt::RoundJoin));
+-		p.setOpacity(kOutlineOpacity);
++		p.setOpacity(o * kOutlineOpacity);
+ 		p.drawPath(path);
+ 	}
+ 	p.restore();
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 5ded8e0bc02971f6a6a740d1565c6cd25bdeff88..9faaa7f867d0bbd5ab5da093128ca48499b0eaef 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -107,6 +107,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_premium.h"
+ #include "settings/settings_common.h"
+ #include "support/support_helper.h"
++#include "tele/tele_deleted_section.h"
+ #include "tele/tele_ignored.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/feature_list.h"
+@@ -2014,6 +2015,7 @@ void Filler::fillHistoryActions() {
+ 	addViewDiscussion();
+ 	addDirectMessages();
+ 	addExportChat();
++	Tele::AddDeletedActions(_controller, _thread, _addAction);
+ 	addTranslate();
+ 	addReport();
+ 	addClearHistory();

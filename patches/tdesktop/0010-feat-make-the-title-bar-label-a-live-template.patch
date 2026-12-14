@@ -1,0 +1,628 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 26 Sep 2026 22:02:58 +0300
+Subject: [PATCH] feat: make the title bar label a live template
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |  86 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  28 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   4 +
+ Telegram/SourceFiles/tele/tele_title.cpp      | 327 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_title.h        |  16 +
+ .../ui/controls/title_sub_widget.cpp          |   1 +
+ Telegram/SourceFiles/window/main_window.cpp   |  15 +-
+ 8 files changed, 475 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_title.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_title.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 666d1eda52278952124c1ee5dcd2bd835dbb3113..9df7c43cca8ff9da88bb6ab74ae23d0dc8a88905 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2915,6 +2915,8 @@ PRIVATE
+     tele/tele_options.h
+     tele/tele_shortcuts.cpp
+     tele/tele_shortcuts.h
++    tele/tele_title.cpp
++    tele/tele_title.h
+     tele/tele_updater.cpp
+     tele/tele_updater.h
+ )
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index c8ed5d1d7f5784edf07963c96531dec817c134e3..32652a620bb4683b031b85dc5ef8a6235e00717a 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -10,6 +10,7 @@
+ #include "tele/tele_badges.h"
+ #include "tele/tele_build.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_title.h"
+ #include "tele/tele_updater.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/layers/generic_box.h"
+@@ -18,6 +19,7 @@
+ #include "ui/widgets/fields/input_field.h"
+ #include "ui/widgets/labels.h"
+ #include "ui/wrap/vertical_layout.h"
++#include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "styles/style_menu_icons.h"
+ #include "styles/style_layers.h"
+@@ -225,6 +227,85 @@ void AddServer(
+ 		st::settingsExperimentalAboutPadding);
+ }
+ 
++void TitleBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<Window::Controller*> window) {
++	box->setTitle(rpl::single(u"Title bar label"_q));
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::defaultInputField,
++		rpl::single(u"Template"_q),
++		::Tele::TitleTemplate()));
++	const auto preview = box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		QString(),
++		st::boxLabel));
++	box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		u"{build} {version}\n"
++		"{time} {date} {weekday}, or custom formats like "
++		"{time:HH:mm:ss} and {date:dd MMM}\n"
++		"{name} {username} {id} {accounts}\n"
++		"{unread} {chat} {chat_unread} {status}\n"
++		"[ ... ] hides its part when a variable inside is empty or 0, "
++		"doubled brackets are literal."_q,
++		st::boxDividerLabel));
++	const auto refresh = [=] {
++		const auto text = ::Tele::PreviewTitleText(
++			window,
++			field->getLastText());
++		preview->setText(text.isEmpty() ? u"no label"_q : text);
++	};
++	const auto timer = box->lifetime().make_state<base::Timer>(refresh);
++	timer->callEach(crl::time(1000));
++	field->changes(
++	) | rpl::on_next(refresh, field->lifetime());
++	refresh();
++	const auto save = [=] {
++		::Tele::SetTitleTemplate(field->getLastText());
++		box->closeBox();
++	};
++	field->submits(
++	) | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++	box->addLeftButton(rpl::single(u"Reset"_q), [=] {
++		field->setText(base::options::lookup<QString>(
++			::Tele::kOptionTitleTemplate).defaultValue());
++		refresh();
++	});
++}
++
++void AddTitle(
++		not_null<Ui::VerticalLayout*> container,
++		not_null<Window::SessionController*> controller) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionTitleTemplate);
++	AddButtonWithLabel(
++		container,
++		rpl::single(u"Label"_q),
++		::Tele::TitleTemplateValue() | rpl::map([](const QString &text) {
++			return text.isEmpty() ? u"off"_q : text;
++		}),
++		st::settingsButtonNoIcon
++	)->setClickedCallback([=] {
++		controller->show(Box(TitleBox, &controller->window()));
++	});
++	container->add(
++		object_ptr<Ui::FlatLabel>(
++			container,
++			option.description(),
++			st::settingsExperimentalAbout),
++		st::settingsExperimentalAboutPadding);
++}
++
+ TeleSection::TeleSection(
+ 	QWidget *parent,
+ 	not_null<Window::SessionController*> controller)
+@@ -239,6 +320,11 @@ rpl::producer<QString> TeleSection::title() {
+ void TeleSection::setupContent() {
+ 	const auto content = Ui::CreateChild<Ui::VerticalLayout>(this);
+ 
++	Ui::AddSkip(content);
++	Ui::AddSubsectionTitle(content, rpl::single(u"Title bar"_q));
++	AddTitle(content, controller());
++	Ui::AddSkip(content);
++	Ui::AddDivider(content);
+ 	Ui::AddSkip(content);
+ 	Ui::AddSubsectionTitle(content, rpl::single(u"Stories"_q));
+ 	AddOptionToggle(content, controller(), ::Tele::kOptionHideStories);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 2100ac4f7eb5ea69ef0561b91a581ff93c53021e..d0370bbca5569ae652b0317fe755d64f087f7def 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -10,6 +10,7 @@ const char kOptionButtonPayloads[] = "tele-button-payloads";
+ const char kOptionAutoUpdate[] = "tele-auto-update";
+ const char kOptionGroupQuickReplies[] = "tele-group-quick-replies";
+ const char kOptionServerUrl[] = "tele-server-url";
++const char kOptionTitleTemplate[] = "tele-title";
+ 
+ namespace {
+ 
+@@ -63,6 +64,15 @@ base::options::option<QString> ServerUrlOption({
+ 	.defaultValue = u"https://tele.starkow.dev"_q,
+ });
+ 
++base::options::option<QString> TitleTemplateOption({
++	.id = kOptionTitleTemplate,
++	.name = "Title bar label",
++	.description = "What the label in the title bar shows. Variables in "
++		"braces are filled in live, parts in square brackets hide when "
++		"a variable inside is empty or 0. Empty hides the label.",
++	.defaultValue = u"TELE {build}"_q,
++});
++
+ } // namespace
+ 
+ bool HideStories() {
+@@ -113,4 +123,22 @@ rpl::producer<QString> ServerUrlValue() {
+ 	});
+ }
+ 
++QString TitleTemplate() {
++	return TitleTemplateOption.value();
++}
++
++void SetTitleTemplate(const QString &value) {
++	TitleTemplateOption.set(value);
++}
++
++rpl::producer<QString> TitleTemplateValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		TitleTemplateOption.changes()
++	) | rpl::map([] {
++		return TitleTemplateOption.value();
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 9fcfcd4a00d5ea22082f6e214ad8b4b68a309fa8..e9c02d9d15db82825e0f07d17908db92e7fa0ed6 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -8,6 +8,7 @@ extern const char kOptionButtonPayloads[];
+ extern const char kOptionAutoUpdate[];
+ extern const char kOptionGroupQuickReplies[];
+ extern const char kOptionServerUrl[];
++extern const char kOptionTitleTemplate[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -18,5 +19,8 @@ extern const char kOptionServerUrl[];
+ [[nodiscard]] QString ServerUrl();
+ void SetServerUrl(const QString &url);
+ [[nodiscard]] rpl::producer<QString> ServerUrlValue();
++[[nodiscard]] QString TitleTemplate();
++void SetTitleTemplate(const QString &value);
++[[nodiscard]] rpl::producer<QString> TitleTemplateValue();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title.cpp b/Telegram/SourceFiles/tele/tele_title.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6789c2c3ec98af929c74aa5dff6730f29d79ebb2
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_title.cpp
+@@ -0,0 +1,327 @@
++#include "tele/tele_title.h"
++
++#include "base/timer.h"
++#include "core/application.h"
++#include "core/version.h"
++#include "data/data_changes.h"
++#include "data/data_forum_topic.h"
++#include "data/data_thread.h"
++#include "data/data_user.h"
++#include "dialogs/dialogs_key.h"
++#include "history/history.h"
++#include "lang/lang_keys.h"
++#include "main/main_account.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "mtproto/facade.h"
++#include "mtproto/mtp_instance.h"
++#include "tele/tele_build.h"
++#include "tele/tele_options.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++namespace {
++
++enum class Tick {
++	None,
++	Minute,
++	Second,
++};
++
++struct Token {
++	QString text;
++	QString name;
++	QString format;
++	std::vector<Token> group;
++	bool variable = false;
++	bool optional = false;
++};
++
++struct Template {
++	std::vector<Token> tokens;
++	Tick tick = Tick::None;
++};
++
++struct Context {
++	Window::SessionController *controller = nullptr;
++	QDateTime now;
++};
++
++[[nodiscard]] std::vector<Token> ParseTokens(
++		const QString &source,
++		int &position,
++		bool nested,
++		bool &closed) {
++	auto result = std::vector<Token>();
++	auto literal = QString();
++	const auto flush = [&] {
++		if (!literal.isEmpty()) {
++			result.push_back({ .text = base::take(literal) });
++		}
++	};
++	const auto size = int(source.size());
++	while (position < size) {
++		const auto ch = source[position];
++		const auto doubled = (position + 1 < size)
++			&& (source[position + 1] == ch);
++		if (doubled
++			&& (ch == '{' || ch == '}' || ch == '[' || ch == ']')) {
++			literal += ch;
++			position += 2;
++		} else if (ch == '{') {
++			const auto end = source.indexOf('}', position + 1);
++			if (end < 0) {
++				literal += source.mid(position);
++				position = size;
++				break;
++			}
++			const auto body = source.mid(position + 1, end - position - 1);
++			const auto colon = body.indexOf(':');
++			flush();
++			result.push_back({
++				.text = source.mid(position, end - position + 1),
++				.name = body.mid(0, colon).trimmed(),
++				.format = (colon < 0) ? QString() : body.mid(colon + 1),
++				.variable = true,
++			});
++			position = end + 1;
++		} else if (ch == '[') {
++			auto inner = position + 1;
++			auto innerClosed = false;
++			auto group = ParseTokens(source, inner, true, innerClosed);
++			if (!innerClosed) {
++				literal += ch;
++				flush();
++				for (auto &token : group) {
++					result.push_back(std::move(token));
++				}
++				position = inner;
++				break;
++			}
++			flush();
++			result.push_back({ .group = std::move(group), .optional = true });
++			position = inner;
++		} else if (ch == ']' && nested) {
++			++position;
++			flush();
++			closed = true;
++			return result;
++		} else {
++			literal += ch;
++			++position;
++		}
++	}
++	flush();
++	closed = false;
++	return result;
++}
++
++[[nodiscard]] Tick TickFor(const std::vector<Token> &tokens) {
++	auto result = Tick::None;
++	for (const auto &token : tokens) {
++		auto tick = Tick::None;
++		if (token.optional) {
++			tick = TickFor(token.group);
++		} else if (!token.variable) {
++			continue;
++		} else if (token.name == u"status"_q
++			|| token.name == u"chat_unread"_q) {
++			tick = Tick::Second;
++		} else if (token.name == u"time"_q || token.name == u"date"_q) {
++			tick = (token.format.contains('s') || token.format.contains('z'))
++				? Tick::Second
++				: Tick::Minute;
++		} else if (token.name == u"weekday"_q) {
++			tick = Tick::Minute;
++		}
++		result = std::max(result, tick);
++	}
++	return result;
++}
++
++[[nodiscard]] Template Parse(const QString &source) {
++	auto position = 0;
++	auto closed = false;
++	auto tokens = ParseTokens(source, position, false, closed);
++	const auto tick = TickFor(tokens);
++	return { .tokens = std::move(tokens), .tick = tick };
++}
++
++[[nodiscard]] Context MakeContext(not_null<Window::Controller*> window) {
++	return {
++		.controller = Core::App().passcodeLocked()
++			? nullptr
++			: window->sessionController(),
++		.now = QDateTime::currentDateTime(),
++	};
++}
++
++[[nodiscard]] QString ThreadName(not_null<Data::Thread*> thread) {
++	if (const auto topic = thread->asTopic()) {
++		return topic->title();
++	}
++	const auto peer = thread->owningHistory()->peer;
++	return peer->isSelf() ? tr::lng_saved_messages(tr::now) : peer->name();
++}
++
++[[nodiscard]] bool Connecting(not_null<Main::Session*> session) {
++	const auto state = session->account().mtp().dcstate();
++	return (state == MTP::ConnectingState)
++		|| (state == MTP::DisconnectedState)
++		|| (state < 0);
++}
++
++[[nodiscard]] std::optional<QString> Value(
++		const Token &token,
++		const Context &context) {
++	const auto &name = token.name;
++	const auto &format = token.format;
++	const auto controller = context.controller;
++	const auto user = controller
++		? controller->session().user().get()
++		: nullptr;
++	const auto key = controller
++		? controller->activeChatCurrent()
++		: Dialogs::Key();
++	const auto thread = key ? key.thread() : nullptr;
++	if (name == u"build"_q) {
++		return (BuildNumber() > 0)
++			? u"#%1"_q.arg(BuildNumber())
++			: u"DEV"_q;
++	} else if (name == u"version"_q) {
++		return QString::fromLatin1(AppVersionStr);
++	} else if (name == u"time"_q) {
++		return context.now.toString(format.isEmpty() ? u"HH:mm"_q : format);
++	} else if (name == u"date"_q) {
++		return format.isEmpty()
++			? QLocale().toString(context.now.date(), QLocale::ShortFormat)
++			: context.now.toString(format);
++	} else if (name == u"weekday"_q) {
++		return QLocale().dayName(context.now.date().dayOfWeek());
++	} else if (name == u"name"_q) {
++		return user ? user->name() : QString();
++	} else if (name == u"username"_q) {
++		return user ? user->username() : QString();
++	} else if (name == u"id"_q) {
++		return user
++			? QString::number(peerToUser(user->id).bare)
++			: QString();
++	} else if (name == u"accounts"_q) {
++		return controller
++			? QString::number(Core::App().domain().accountsAuthedCount())
++			: QString();
++	} else if (name == u"unread"_q) {
++		return controller
++			? QString::number(Core::App().unreadBadge())
++			: QString();
++	} else if (name == u"chat"_q) {
++		return thread ? ThreadName(thread) : QString();
++	} else if (name == u"chat_unread"_q) {
++		return thread
++			? QString::number(thread->chatListBadgesState().unreadCounter)
++			: QString();
++	} else if (name == u"status"_q) {
++		return (controller && Connecting(&controller->session()))
++			? u"connecting"_q
++			: QString();
++	}
++	return std::nullopt;
++}
++
++[[nodiscard]] std::optional<QString> Render(
++		const std::vector<Token> &tokens,
++		const Context &context,
++		bool optional) {
++	auto result = QString();
++	for (const auto &token : tokens) {
++		if (token.optional) {
++			result += Render(token.group, context, true).value_or(QString());
++		} else if (!token.variable) {
++			result += token.text;
++		} else if (const auto value = Value(token, context)) {
++			if (optional && (value->isEmpty() || *value == u"0"_q)) {
++				return std::nullopt;
++			}
++			result += *value;
++		} else {
++			result += token.text;
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] crl::time TickDelay(Tick tick) {
++	const auto period = (tick == Tick::Second) ? 1000 : 60 * 1000;
++	const auto now = QTime::currentTime().msecsSinceStartOfDay();
++	return period - (now % period) + 10;
++}
++
++} // namespace
++
++QString TitleText(not_null<Window::Controller*> window) {
++	return PreviewTitleText(window, TitleTemplate());
++}
++
++QString PreviewTitleText(
++		not_null<Window::Controller*> window,
++		const QString &source) {
++	return Render(Parse(source).tokens, MakeContext(window), false).value_or(
++		QString());
++}
++
++rpl::producer<QString> TitleTextValue(not_null<Window::Controller*> window) {
++	return [=](auto consumer) {
++		auto lifetime = rpl::lifetime();
++		struct State {
++			Template parsed;
++			base::Timer timer;
++			rpl::lifetime session;
++			std::optional<QString> last;
++		};
++		const auto state = lifetime.make_state<State>();
++		const auto push = [=] {
++			auto text = Render(
++				state->parsed.tokens,
++				MakeContext(window),
++				false).value_or(QString());
++			if (state->last != text) {
++				state->last = text;
++				consumer.put_next_copy(text);
++			}
++			if (state->parsed.tick != Tick::None) {
++				state->timer.callOnce(TickDelay(state->parsed.tick));
++			}
++		};
++		state->timer.setCallback(push);
++		TitleTemplateValue(
++		) | rpl::on_next([=](const QString &source) {
++			state->parsed = Parse(source);
++			state->timer.cancel();
++			push();
++		}, lifetime);
++		rpl::merge(
++			Core::App().unreadBadgeChanges(),
++			Core::App().domain().accountsChanges(),
++			Core::App().passcodeLockChanges() | rpl::to_empty
++		) | rpl::on_next(push, lifetime);
++		window->sessionControllerValue(
++		) | rpl::on_next([=](Window::SessionController *controller) {
++			state->session.destroy();
++			if (controller) {
++				using Flag = Data::PeerUpdate::Flag;
++				rpl::merge(
++					controller->activeChatChanges() | rpl::to_empty,
++					controller->session().changes().peerFlagsValue(
++						controller->session().user(),
++						Flag::Name | Flag::Username
++					) | rpl::skip(1) | rpl::to_empty
++				) | rpl::on_next(push, state->session);
++			}
++			push();
++		}, lifetime);
++		return lifetime;
++	};
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title.h b/Telegram/SourceFiles/tele/tele_title.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..25c22f248e76c7f9b9853cc3a4841938659b1407
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_title.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++namespace Window {
++class Controller;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] QString TitleText(not_null<Window::Controller*> window);
++[[nodiscard]] QString PreviewTitleText(
++	not_null<Window::Controller*> window,
++	const QString &source);
++[[nodiscard]] rpl::producer<QString> TitleTextValue(
++	not_null<Window::Controller*> window);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/ui/controls/title_sub_widget.cpp b/Telegram/SourceFiles/ui/controls/title_sub_widget.cpp
+index f469c8cda38471623fb6b02ef4e65976373424f0..c5365571e3ab23a66bbfb46a09d5a52f35108cce 100644
+--- a/Telegram/SourceFiles/ui/controls/title_sub_widget.cpp
++++ b/Telegram/SourceFiles/ui/controls/title_sub_widget.cpp
+@@ -57,6 +57,7 @@ not_null<RpWidget*> CreateTitleSubWidget(
+ 			? (size.width() + right.width() - width - 2 * skip)
+ 			: (size.width() - width) / 2;
+ 		result->setGeometry(x, top, width, height);
++		result->update();
+ 	}, result->lifetime());
+ 
+ 	rpl::merge(
+diff --git a/Telegram/SourceFiles/window/main_window.cpp b/Telegram/SourceFiles/window/main_window.cpp
+index 629a992e2d66f7dfcd32c409778679af729be8f0..b515e40863712f63f151c75564516da98b04025b 100644
+--- a/Telegram/SourceFiles/window/main_window.cpp
++++ b/Telegram/SourceFiles/window/main_window.cpp
+@@ -30,7 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "platform/platform_specific.h"
+ #include "platform/platform_window_title.h"
+ #include "storage/localstorage.h"
+-#include "tele/tele_build.h"
++#include "tele/tele_title.h"
+ #include "tray.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/title_sub_widget.h"
+@@ -738,7 +738,13 @@ void MainWindow::setupCanaryTitleLabel() {
+ 	const auto label = Ui::CreateTitleSubWidget(
+ 		title,
+ 		st::titleSubWidgetStyle,
+-		rpl::single(Tele::TitleLabel()),
++		Tele::TitleTextValue(
++			&controller()
++		) | rpl::after_next([=](const QString &) {
++			if (title->isHidden()) {
++				updateTitle();
++			}
++		}),
+ 		layout->value(
+ 		) | rpl::map([](const Ui::Platform::TitleLayout &layout) {
+ 			return layout.onLeft() ? style::al_right : style::al_left;
+@@ -754,8 +760,9 @@ void MainWindow::setupCanaryTitleLabel() {
+ 
+ QString MainWindow::nativeTitleSuffix() const {
+ 	const auto title = titleWidget();
+-	if (!title || title->isHidden()) {
+-		return u" \u2022 "_q + Tele::TitleLabel();
++	const auto label = Tele::TitleText(&controller());
++	if (!label.isEmpty() && (!title || title->isHidden())) {
++		return u" \u2022 "_q + label;
+ 	}
+ 	return QString();
+ }

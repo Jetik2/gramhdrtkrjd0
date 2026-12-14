@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 27 Sep 2026 02:08:29 +0300
+Subject: [PATCH] feat: copy links to tele settings
+
+---
+ .../core/deep_links/deep_links_settings.cpp   |  6 ++
+ .../SourceFiles/settings/settings_tele.cpp    | 83 ++++++++++++++++---
+ 2 files changed, 77 insertions(+), 12 deletions(-)
+
+diff --git a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp b/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp
+index 6750b8405e629f3a3b153c60ef0906d5dc193a9c..984cdca411717e811df71c91d36f9efa4006f4f1 100644
+--- a/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp
++++ b/Telegram/SourceFiles/core/deep_links/deep_links_settings.cpp
+@@ -67,6 +67,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/settings_power_saving.h"
+ #include "settings/settings_search.h"
+ #include "settings/settings_experimental.h"
++#include "settings/settings_tele.h"
+ #include "settings/sections/settings_premium.h"
+ #include "ui/power_saving.h"
+ #include "settings/sections/settings_privacy_security.h"
+@@ -554,6 +555,11 @@ void RegisterSettingsHandlers(Router &router) {
+ 		.action = CodeBlock{ showExperimental },
+ 	});
+ 
++	router.add(u"settings"_q, {
++		.path = u"tele"_q,
++		.action = SettingsSection{ ::Settings::TeleId() },
++	});
++
+ 	router.add(u"settings"_q, {
+ 		.path = u"privacy"_q,
+ 		.action = SettingsSection{ ::Settings::PrivacySecurityId() },
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index d6e87da8a35a3c983c39174b251d03231d7a3090..cb5653af7f6fccc2779399cf0c81d50861a0fb34 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1,8 +1,10 @@
+ #include "settings/settings_tele.h"
+ 
++#include "base/event_filter.h"
+ #include "base/options.h"
+ #include "base/timer.h"
+ #include "core/application.h"
++#include "core/deep_links/deep_links_settings.h"
+ #include "core/version.h"
+ #include "lang/lang_keys.h"
+ #include "settings/settings_builder.h"
+@@ -14,13 +16,17 @@
+ #include "tele/tele_updater.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/layers/generic_box.h"
++#include "ui/text/text_entity.h"
++#include "ui/toast/toast.h"
+ #include "ui/vertical_list.h"
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/fields/input_field.h"
+ #include "ui/widgets/labels.h"
++#include "ui/widgets/popup_menu.h"
+ #include "ui/wrap/vertical_layout.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
++#include "styles/style_chat_helpers.h"
+ #include "styles/style_menu_icons.h"
+ #include "styles/style_layers.h"
+ #include "styles/style_settings.h"
+@@ -42,10 +48,54 @@ private:
+ 
+ };
+ 
++void SetupCopyLink(
++		not_null<Window::SessionController*> controller,
++		not_null<Ui::RpWidget*> widget,
++		const QString &id) {
++	const auto menu = widget->lifetime().make_state<
++		base::unique_qptr<Ui::PopupMenu>>();
++	base::install_event_filter(widget, [=](not_null<QEvent*> e) {
++		if (e->type() != QEvent::ContextMenu) {
++			return base::EventFilterResult::Continue;
++		}
++		*menu = base::make_unique_q<Ui::PopupMenu>(
++			widget,
++			st::popupMenuWithIcons);
++		(*menu)->addAction(tr::lng_context_copy_link(tr::now), [=] {
++			TextUtilities::SetClipboardText(TextForMimeData::Simple(
++				Core::DeepLinks::SettingsDeepLink(TeleSection::Id(), id)));
++			controller->showToast({
++				.text = { tr::lng_channel_public_link_copied(tr::now) },
++				.iconLottie = u"toast/voip_invite"_q,
++				.iconLottieSize = st::toastLottieIconSize,
++			});
++		}, &st::menuIconLink);
++		(*menu)->popup(QCursor::pos());
++		return base::EventFilterResult::Cancel;
++	}, widget->lifetime());
++}
++
++void SetupLink(not_null<Ui::RpWidget*> widget, const QString &id) {
++	for (auto parent = widget->parentWidget()
++		; parent
++		; parent = parent->parentWidget()) {
++		if (const auto section = dynamic_cast<AbstractSection*>(parent)) {
++			const auto controller = section->controller();
++			SetupCopyLink(controller, widget, id);
++			section->showFinishes(
++			) | rpl::on_next([=] {
++				controller->checkHighlightControl(id, widget.get());
++			}, widget->lifetime());
++			return;
++		}
++	}
++}
++
+ [[nodiscard]] not_null<Button*> AddOptionRow(
+ 		not_null<Ui::VerticalLayout*> container,
+ 		const QString &name,
+-		const QString &description) {
++		const QString &description,
++		const QString &id) {
+ 	const auto &titlePadding = st::settingsExperimentalTitlePadding;
+ 	const auto &aboutPadding = st::settingsExperimentalAboutPadding;
+ 	const auto button = Ui::CreateChild<Button>(
+@@ -83,6 +133,7 @@ private:
+ 		button->moveToLeft(0, top - titlePadding.top());
+ 	}, button->lifetime());
+ 	button->show();
++	SetupLink(button, id);
+ 	return button;
+ }
+ 
+@@ -94,7 +145,8 @@ void AddOptionToggle(
+ 	const auto button = AddOptionRow(
+ 		container,
+ 		option.name(),
+-		option.description()
++		option.description(),
++		option.id()
+ 	)->toggleOn(rpl::single(option.value()));
+ 
+ 	const auto restarter = option.restartRequired()
+@@ -159,6 +211,7 @@ void AddUpdates(not_null<Ui::VerticalLayout*> container) {
+ 			::Tele::CheckForUpdates();
+ 		}
+ 	});
++	SetupLink(button, u"tele-check-updates"_q);
+ }
+ 
+ void ServerBox(not_null<Ui::GenericBox*> box) {
+@@ -200,25 +253,27 @@ void AddServer(
+ 		not_null<Window::SessionController*> controller) {
+ 	const auto &option = base::options::lookup<QString>(
+ 		::Tele::kOptionServerUrl);
+-	AddButtonWithLabel(
++	const auto server = AddButtonWithLabel(
+ 		container,
+ 		rpl::single(u"Server"_q),
+ 		::Tele::ServerUrlValue() | rpl::map([](const QString &url) {
+ 			return url.isEmpty() ? u"off"_q : url;
+ 		}),
+-		st::settingsButtonNoIcon
+-	)->setClickedCallback([=] {
++		st::settingsButtonNoIcon);
++	server->setClickedCallback([=] {
+ 		controller->show(Box(ServerBox));
+ 	});
+-	container->add(object_ptr<Button>(
++	SetupLink(server, option.id());
++	const auto refresh = container->add(object_ptr<Button>(
+ 		container,
+ 		rpl::single(u"Refresh now"_q),
+-		st::settingsButtonNoIcon
+-	))->setClickedCallback([=] {
++		st::settingsButtonNoIcon));
++	refresh->setClickedCallback([=] {
+ 		::Tele::RefreshBadges(crl::guard(controller, [=](QString text) {
+ 			controller->showToast(text);
+ 		}));
+ 	});
++	SetupLink(refresh, u"tele-refresh-badges"_q);
+ 	container->add(
+ 		object_ptr<Ui::FlatLabel>(
+ 			container,
+@@ -288,16 +343,17 @@ void AddTitle(
+ 		not_null<Window::SessionController*> controller) {
+ 	const auto &option = base::options::lookup<QString>(
+ 		::Tele::kOptionTitleTemplate);
+-	AddButtonWithLabel(
++	const auto button = AddButtonWithLabel(
+ 		container,
+ 		rpl::single(u"Label"_q),
+ 		::Tele::TitleTemplateValue() | rpl::map([](const QString &text) {
+ 			return text.isEmpty() ? u"off"_q : text;
+ 		}),
+-		st::settingsButtonNoIcon
+-	)->setClickedCallback([=] {
++		st::settingsButtonNoIcon);
++	button->setClickedCallback([=] {
+ 		controller->show(Box(TitleBox, &controller->window()));
+ 	});
++	SetupLink(button, option.id());
+ 	container->add(
+ 		object_ptr<Ui::FlatLabel>(
+ 			container,
+@@ -390,12 +446,15 @@ void AddTeleSectionButton(Builder::SectionBuilder &builder) {
+ 	builder.addSkip();
+ 	builder.addDivider();
+ 	builder.addSkip();
+-	builder.addSectionButton({
++	const auto button = builder.addSectionButton({
+ 		.title = rpl::single(u"tele"_q),
+ 		.targetSection = TeleId(),
+ 		.icon = { &st::menuIconCustomize },
+ 		.keywords = { u"tele"_q, u"fork"_q },
+ 	});
++	if (button) {
++		SetupCopyLink(builder.controller(), button, QString());
++	}
+ }
+ 
+ } // namespace Settings

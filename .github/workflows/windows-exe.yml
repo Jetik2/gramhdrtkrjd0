@@ -1,0 +1,301 @@
+name: Windows exe
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: build number, empty for automatic
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mad-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      counter: ${{ steps.version.outputs.counter }}
+      base: ${{ steps.version.outputs.base }}
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      SDK: '10.0.26100.0'
+      VCVARS_VER: '14.44'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: checkout mad
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: mad
+          persist-credentials: false
+
+      - name: validate inputs and credentials
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          REQUESTED_BUILD: ${{ inputs.build }}
+        run: |
+          if ($env:TDESKTOP_API_ID -notmatch '^[1-9][0-9]*$' -or $env:TDESKTOP_API_HASH -notmatch '^[a-fA-F0-9]{32}$') {
+            throw 'set repository secrets TDESKTOP_API_ID and TDESKTOP_API_HASH'
+          }
+          $upstream = (Get-Content mad/UPSTREAM -Raw).Trim()
+          if ($upstream -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'invalid upstream tag' }
+          $build = if ($env:REQUESTED_BUILD) { $env:REQUESTED_BUILD -replace '\s', '' } else { $env:GITHUB_RUN_NUMBER }
+          if ($build -notmatch '^[1-9][0-9]*$') { throw 'build must be a positive number, like 16' }
+          "UPSTREAM_TAG=$upstream" >> $env:GITHUB_ENV
+          "RELEASE_TAG=$upstream-mad.$build" >> $env:GITHUB_ENV
+          "MAD_BUILD=$build" >> $env:GITHUB_ENV
+          "TBUILD=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\link" | Out-Null
+          "TEMP=$env:RUNNER_TEMP\link" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP\link" >> $env:GITHUB_ENV
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{n='free GB';e={[math]::Round($_.Free / 1GB, 1)}}
+
+      - name: clone and apply the exact patch queue
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf true
+          git config --global user.name mad-ci
+          git config --global user.email ci@mad.invalid
+          git clone --quiet --branch $env:UPSTREAM_TAG --recurse-submodules https://github.com/telegramdesktop/tdesktop.git tdesktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python mad/tele.py --tdesktop tdesktop apply
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python mad/ci/check-translations.py --tdesktop tdesktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: read versions and cache key
+        id: version
+        shell: bash
+        run: |
+          base=$(grep -oE 'constexpr auto AppVersion = [0-9]+' tdesktop/Telegram/SourceFiles/core/version.h | grep -oE '[0-9]+$')
+          if [ -z "$base" ]; then
+            echo "::error::no AppVersion in core/version.h"
+            exit 1
+          fi
+          prepare_hash=$(sha256sum < tdesktop/Telegram/build/prepare/prepare.py | cut -c1-16)
+          echo "CACHE_KEY=mad-win64d-$SDK-$VCVARS_VER-$prepare_hash" >> "$GITHUB_ENV"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "counter=$MAD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake || true
+
+      - name: restore libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.TBUILD }}\ThirdParty
+            ${{ env.TBUILD }}\Libraries
+          key: ${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ env.CACHE_KEY }}-
+            mad-win64d-
+
+      - name: remember library state
+        shell: bash
+        run: |
+          state=$( { find "$TBUILD/ThirdParty/cache_keys" "$TBUILD/Libraries/win64/cache_keys" -type f -exec sha256sum {} + 2>/dev/null || true; } | sort | sha256sum)
+          echo "LIBS_STATE=$state" >> "$GITHUB_ENV"
+
+      - name: configure nuget source
+        run: |
+          $config = '<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>'
+          $directory = Join-Path $env:APPDATA NuGet
+          New-Item -ItemType Directory -Force $directory | Out-Null
+          Set-Content -LiteralPath (Join-Path $directory NuGet.Config) -Value $config -Encoding utf8
+
+      - name: install atl for the pinned toolset
+        timeout-minutes: 20
+        run: |
+          $prepared = "$env:TBUILD\Libraries\win64\cache_keys\mad-prepared"
+          if ((Test-Path $prepared) -and (Get-Content $prepared -Raw).Trim() -eq $env:CACHE_KEY) {
+            "libraries were fully prepared for this prepare.py, atl is not needed"; exit 0
+          }
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$installer\vswhere.exe" -latest -products * -property installationPath
+          $atl = "$vs\VC\Tools\MSVC\14.44.*\atlmfc\include\atlbase.h"
+          if (Test-Path $atl) { exit 0 }
+          $process = Start-Process -Wait -PassThru -WindowStyle Hidden "$installer\vs_installer.exe" -ArgumentList 'modify', '--installPath', "`"$vs`"", '--add', 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', '--quiet', '--norestart', '--nocache'
+          if ($process.ExitCode -notin @(0, 3010)) { exit $process.ExitCode }
+          if (-not (Test-Path $atl)) { throw 'required atl component missing' }
+
+      - name: prepare libraries
+        id: prepare
+        shell: cmd
+        run: |
+          call mad\ci\msvc.cmd || exit /b 1
+          set "keys=%TBUILD%\Libraries\win64\cache_keys"
+          if exist "%keys%\tdesktop_rust" if not exist "%TBUILD%\Libraries\win64\tdesktop_rust\out\src\wallet_engine\wallet_engine.cpp" del "%keys%\tdesktop_rust" "%keys%\tlottie" "%keys%\wallet-engine"
+          tdesktop\Telegram\build\prepare\win.bat silent
+
+      - name: trim libraries
+        id: trim
+        if: always() && steps.prepare.outcome != 'skipped'
+        shell: bash
+        env:
+          PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          df -h /c /d 2>/dev/null || true
+          libs="$TBUILD/Libraries/win64"
+          if [ ! -d "$libs" ]; then
+            exit 0
+          fi
+          find "$libs" '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' ')' -type f ')' -o -empty ')' -delete
+          if [ "$PREPARE_OUTCOME" = success ]; then
+            echo "$CACHE_KEY" > "$libs/cache_keys/mad-prepared"
+          else
+            rm -f "$libs/cache_keys/mad-prepared"
+          fi
+          state=$( { find "$TBUILD/ThirdParty/cache_keys" "$libs/cache_keys" -type f -exec sha256sum {} + 2>/dev/null || true; } | sort | sha256sum)
+          if [ "$state" != "$LIBS_STATE" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: save libraries
+        id: save
+        if: always() && steps.trim.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.TBUILD }}\ThirdParty
+            ${{ env.TBUILD }}\Libraries
+          key: ${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: drop older library caches
+        if: always() && steps.save.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          current="$CACHE_KEY-${{ github.run_id }}-${{ github.run_attempt }}"
+          gh cache list --key mad-win64d- --limit 100 --json id,key --jq ".[] | select(.key != \"$current\") | .id" \
+            | xargs -r -n1 gh cache delete
+
+      - name: set up ccache
+        shell: bash
+        env:
+          CCACHE_VERSION: 4.14.1
+          CCACHE_SHA256: 6219f3865ca59aec41ee4b678df171d5d35855ecb2b6dbbbd20690b3a68af7b4
+        run: |
+          zip="$RUNNER_TEMP/ccache.zip"
+          curl -fsSL -o "$zip" "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/ccache-$CCACHE_VERSION-windows-x86_64.zip"
+          if [ "$(sha256sum < "$zip" | cut -c1-64)" != "$CCACHE_SHA256" ]; then
+            echo "::error::ccache-$CCACHE_VERSION-windows-x86_64.zip doesn't have the pinned sha256"
+            exit 1
+          fi
+          7z e -y -o"$RUNNER_TEMP/ccache" "$zip" "ccache-$CCACHE_VERSION-windows-x86_64/ccache.exe" > /dev/null
+          temp=$(cygpath -m "$RUNNER_TEMP")
+          {
+            echo "CCACHE_EXE=$temp/ccache/ccache.exe"
+            echo "CCACHE_DIR=$temp/ccache-cache"
+            echo "CCACHE_MAXSIZE=3G"
+            echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime"
+            echo "CCACHE_DEPEND=true"
+          } >> "$GITHUB_ENV"
+
+      - name: restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: mad-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mad-ccache-
+
+      - name: reset ccache statistics
+        shell: bash
+        run: |
+          "$CCACHE_EXE" --version | head -1
+          "$CCACHE_EXE" -z
+
+      - name: build and run tests
+        id: tests
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          python mad/build-mad.py --config Release --prepared-qt --build-number $env:MAD_BUILD --launcher $env:CCACHE_EXE --tests --jobs $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test mad/server/server.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: build mad
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: |
+          foreach ($jobs in @($env:NUMBER_OF_PROCESSORS, 2, 1)) {
+            python mad/build-mad.py --config Release --prepared-qt --build-number $env:MAD_BUILD --launcher $env:CCACHE_EXE --jobs $jobs
+            if (-not $LASTEXITCODE) { exit 0 }
+            "build with $jobs jobs failed, continuing with fewer"
+          }
+          exit 1
+
+      - name: save ccache
+        id: ccache
+        if: always() && env.CCACHE_EXE != ''
+        shell: bash
+        run: |
+          "$CCACHE_EXE" -s
+          misses=$("$CCACHE_EXE" --print-stats | awk '$1 == "cache_miss" { print $2 }')
+          echo "ccache misses: ${misses:-0}"
+          if [ "${misses:-0}" -gt 100 ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: upload ccache
+        id: upload-ccache
+        if: always() && steps.ccache.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: mad-ccache-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: drop older ccaches
+        if: always() && steps.upload-ccache.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --key mad-ccache- --limit 100 --json id,key --jq '.[] | select(.key != "mad-ccache-${{ github.run_id }}-${{ github.run_attempt }}") | .id' \
+            | xargs -r -n1 gh cache delete
+
+      - name: package and verify the standalone executable
+        run: |
+          python mad/package-mad.py --output "$env:GITHUB_WORKSPACE/dist/mad.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python mad/ci/release-mad.py --tag $env:RELEASE_TAG --output dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: save verified build artifacts
+        id: artifacts
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ghostgram-windows-exe
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: wait for github artifact storage
+        if: steps.artifacts.outcome == 'failure'
+        run: Start-Sleep -Seconds 600
+
+      - name: save verified build artifacts again
+        if: steps.artifacts.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ghostgram-windows-exe
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

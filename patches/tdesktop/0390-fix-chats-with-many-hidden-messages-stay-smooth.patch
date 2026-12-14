@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: yar2slav <191513735+yar2slav@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 22:02:22 +0200
+Subject: [PATCH] fix: chats with many hidden messages stay smooth
+
+---
+ .../history/view/history_view_element.cpp            | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index 61cf93c5d7608410037c0ccce2e360334653838e..2ac3b96a965813c20674f630ca78fe70d337a69e 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -2453,6 +2453,11 @@ void Element::previousInBlocksChanged() {
+ 
+ void Element::nextInBlocksRemoved() {
+ 	setAttachToNext(false);
++	if (isHidden()) {
++		if (const auto previous = previousDisplayedInBlocks()) {
++			previous->setAttachToNext(false);
++		}
++	}
+ }
+ 
+ bool Element::markSponsoredViewed(int shownFromTop) const {
+@@ -3244,7 +3249,12 @@ void Element::attachToBlock(not_null<HistoryBlock*> block, int index) {
+ 	_block = block;
+ 	_indexInBlock = index;
+ 	_data->setMainView(this);
+-	previousInBlocksChanged();
++	if (isHidden()) {
++		recountThreadBarInBlocks();
++		recountDisplayDateInBlocks();
++	} else {
++		previousInBlocksChanged();
++	}
+ }
+ 
+ void Element::removeFromBlock(Data::ViewRemovalReason reason) {
