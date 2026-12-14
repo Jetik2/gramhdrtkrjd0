@@ -1,46 +1,29 @@
-# Личный Telegram для Windows, без чужих серверов
+# Личный Telegram для Windows
 
-Это Madgram Desktop (форк Telegram Desktop на базе tele) с вырезанными запросами к автору. Сборка идёт на бесплатном Windows-раннере GitHub Actions: ты скачиваешь `mad.exe` из Artifacts.
+Madgram Desktop без серверов автора. Собирается на GitHub Actions, на ПК ставится готовый `mad.exe`.
 
-Приложение неофициальное. Сначала зайди со **второго** аккаунта Telegram. Неофициальные клиенты иногда ограничивают аккаунт. Основной номер подключай только после того, как второй нормально поговорил пару дней.
+Сначала входи со **второго** аккаунта. Неофициальные клиенты иногда ограничивают номер.
 
-Лицензия: GNU GPL (см. `LICENSE`). Это изменённая копия [madgram/mad-desktop](https://github.com/madgram/mad-desktop) (раньше [yar2slav/madgram-desktop](https://github.com/yar2slav/madgram-desktop)), а та — очередь патчей поверх [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) и [tele](https://github.com/nitreojs/tele). Если отдаёшь приложение другому человеку, отдай и этот исходный код.
+Лицензия GPL — см. `LICENSE`. Исходник: [madgram/mad-desktop](https://github.com/madgram/mad-desktop) поверх [Telegram Desktop](https://github.com/telegramdesktop/tdesktop).
 
-Не ставь готовый `mad.exe` автора. Там нет этих отключений, и клиент сам качает обновления с их релизов.
+## Что внутри
 
-Рядом есть iOS-форк в отдельном репозитории с тем же подходом (неподписанный IPA через Actions + Sideloadly).
+Работает локально: гостмод, удалённые сообщения, история правок, стример, локальный пароль, замок чатов.
 
-## Что осталось и что выключено
+Служебный чат (коды входа, 777000) спрятан. Открыть / показать: настройки mad → локальный пароль → «Скрывать служебный чат Telegram».
 
-Осталось на компьютере, без чужого сервера: режим призрака, сохранённые удалённые сообщения и история правок, режим стримера, локальные папки, shots, скрипты, локальный пароль и замок чатов, остальные местные переключатели tele/mad.
+Выключено: `b.mad.tg`, `sync.mad.tg`, обновления автора, ИИ, Google Translate, websocket-прокси.
 
-Служебный чат Telegram (коды входа, id 777000) по умолчанию спрятан: его нет в списке чатов. Открыть его или перестать скрывать: Настройки → mad → раздел с локальным паролем → «Скрывать служебный чат Telegram». Выключение пряток и открытие чата (если задан локальный пароль) просят этот пароль. Включить прятки обратно можно без проверки. Это только на устройстве.
+В сборку вшиты **публичные** ключи официального Telegram Desktop: `api_id=2040`. Свои с my.telegram.org не обязательны (можно задать секретами `TDESKTOP_API_ID` / `TDESKTOP_API_HASH`).
 
-Выключено намертво: `b.mad.tg` (бейджи, привязанные аккаунты), `sync.mad.tg` (синхронизация истории), приветствие и changelog с сервера автора, автообновления с релизов madgram/yar2slav, вкладка ИИ/агент, перевод через Google, запасной websocket-прокси. Эти флаги вшиты в сборку (`Offline` / `ServerOff` / `UpdatesOff`), а не просто выключены в меню.
+## Как закинуть на ПК и запустить
 
-Переписка по-прежнему идёт на серверы Telegram. Это и есть Telegram.
+### 1. Репозиторий на GitHub
 
-## Публичный или закрытый репозиторий
-
-Сборку запускай в **публичном** репозитории на GitHub. Для публичных репозиториев минуты Windows обычно бесплатные в лимите Actions.
-
-В закрытом репозитории минуты Actions платные и быстро съедают лимит. Одна полная сборка Telegram Desktop легко длится несколько часов.
-
-## Сколько места и времени
-
-На твоём Windows: несколько гигабайт на git clone этого репозитория (это очередь патчей, не весь Telegram). Исходники `tdesktop` и библиотеки качает уже GitHub Actions.
-
-Готовый `mad.exe` — порядка 80–100 МБ (однофайловый). Рядом в артефакте лежит zip-сборка.
-
-На бесплатном Windows GitHub первая сборка часто идёт **2–6 часов** (подготовка библиотек + компиляция). Лимит задания — 6 часов. Повторные запуски быстрее из-за кэша.
-
-## Первые команды
-
-Поставь [Git для Windows](https://git-scm.com/download/win).
-
-1. Заведи бесплатный аккаунт на [github.com](https://github.com).
-2. New repository. Имя, например, `ghostgram-desktop`. Пометь **Public**. Галочку «Add a README» не ставь.
-3. В PowerShell:
+1. Аккаунт на [github.com](https://github.com).
+2. **New repository** → имя например `ghostgram-desktop` → **Public** → без README.
+3. На Windows поставь [Git](https://git-scm.com/download/win).
+4. PowerShell:
 
 ```powershell
 git clone АДРЕС_ЭТОГО_РЕПОЗИТОРИЯ ghostgram-desktop
@@ -50,44 +33,34 @@ git remote add origin https://github.com/ТВОЙ_НИК/ghostgram-desktop.git
 git push -u origin HEAD:main
 ```
 
-Если `git push` просит пароль, на GitHub это Personal Access Token, не пароль от сайта.
+Если просит пароль — нужен [Personal Access Token](https://github.com/settings/tokens), не пароль от сайта.
 
-## Ключи Telegram и секреты GitHub
+### 2. Собрать exe на GitHub
 
-1. Открой [my.telegram.org](https://my.telegram.org) и войди по номеру (лучше второму аккаунту).
-2. API development tools → Create new application. Запиши **api_id** и **api_hash**. Никому их не отправляй и не клади в git.
-3. В своём репозитории: Settings → Secrets and variables → Actions → New repository secret. Создай два секрета:
+1. Открой свой репозиторий → вкладка **Actions**.
+2. Если написано «workflows disabled» — включи.
+3. Слева **Windows exe** → **Run workflow** → ветка `main` → Run.
+4. Жди зелёную галочку (первый раз часто 2–6 часов).
+5. Внизу страницы запуска → **Artifacts** → скачай `ghostgram-windows-exe`.
+6. Распакуй zip. Внутри будет `mad.exe` (и иногда zip-сборка рядом).
 
-| Имя | Что внутри |
-| --- | --- |
-| `TDESKTOP_API_ID` | число с my.telegram.org |
-| `TDESKTOP_API_HASH` | строка с my.telegram.org (32 hex-символа) |
+### 3. Запуск на Windows
 
-Секрет `MAD_UPDATE_KEY` для этой личной сборки **не нужен**: автообновления с чужих релизов выключены, workflow только кладёт exe в Artifacts.
+1. Положи `mad.exe` куда угодно (например `C:\Apps\ghostgram\mad.exe`).
+2. Двойной клик по `mad.exe`.
+3. Если Windows Defender / SmartScreen ругается: **Подробнее** → **Выполнить в любом случае**. Сборка не подписана сертификатом — так и должно быть.
+4. Войди в Telegram по номеру (**сначала второй аккаунт**).
+5. Данные клиента **не трогают** обычный Telegram. Однофайловый `mad.exe` хранит профиль в `%localappdata%\mad-single\profile`.
 
-## Запуск сборки
+Обновлять вручную: снова Run workflow → скачать новый artifact → заменить `mad.exe`. Автообновления с серверов автора выключены.
 
-1. В репозитории открой Actions.
-2. Слева выбери **Windows exe**. Если GitHub пишет, что workflows выключены, нажми включить.
-3. Run workflow, ветка `main`.
-4. Жди зелёную галочку.
-5. Внизу запуска, Artifacts, скачай `ghostgram-windows-exe`. Внутри `mad.exe` (один файл) и zip.
+## Если что-то не так
 
-Windows может ругнуться на неподписанный exe: «Подробнее» → «Выполнить в любом случае». Данные клиента лежат отдельно от обычного Telegram (`%localappdata%/mad-single/profile` для однофайлового exe, либо рядом с exe в zip-сборке).
+- Нет пункта Windows exe — Actions выключены или workflow не запушен в `main`.
+- Сборка красная / `No space` — открой лог; иногда помогает повторный Run (кэш).
+- Не входит в аккаунт — попробуй второй номер; публичные ключи общие, Telegram иногда капризничает.
+- Хочешь свои ключи — my.telegram.org → секреты Actions `TDESKTOP_API_ID` и `TDESKTOP_API_HASH`.
 
-## Локальная сборка (не обязательно)
+## Локальная сборка (не нужна обычным пользователям)
 
-Нужен тот же toolchain, что у Telegram Desktop для тега из файла `UPSTREAM`, плюс Python.
-
-```
-git clone --branch v7.5.1 --recurse-submodules https://github.com/telegramdesktop/tdesktop.git tdesktop
-python tele.py --tdesktop tdesktop apply
-python configure-mad.py
-python build-mad.py
-```
-
-`configure-mad.py` спросит `api_id` и `api_hash`. Подробности в `docs/mad.md`.
-
-## Патч «личное»
-
-Поверх очереди mad добавлен патч `patches/tdesktop/0489-feat-personal-cut-author-servers-and-hide-service-c.patch`: выключает серверы автора и прячет служебный чат 777000.
+Нужен Visual Studio и toolchain Telegram Desktop для тега из `UPSTREAM`. См. `docs/mad.md`.

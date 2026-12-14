@@ -42,13 +42,18 @@ jobs:
 
       - name: validate inputs and credentials
         env:
-          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
-          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          SECRET_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          SECRET_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
           REQUESTED_BUILD: ${{ inputs.build }}
         run: |
-          if ($env:TDESKTOP_API_ID -notmatch '^[1-9][0-9]*$' -or $env:TDESKTOP_API_HASH -notmatch '^[a-fA-F0-9]{32}$') {
-            throw 'set repository secrets TDESKTOP_API_ID and TDESKTOP_API_HASH'
+          # Public Telegram Desktop credentials; repository secrets override if set.
+          $apiId = if ($env:SECRET_API_ID) { $env:SECRET_API_ID } else { '2040' }
+          $apiHash = if ($env:SECRET_API_HASH) { $env:SECRET_API_HASH } else { 'b18441a1ff607e10a989891a5462e627' }
+          if ($apiId -notmatch '^[1-9][0-9]*$' -or $apiHash -notmatch '^[a-fA-F0-9]{32}$') {
+            throw 'invalid TDESKTOP_API_ID or TDESKTOP_API_HASH'
           }
+          "TDESKTOP_API_ID=$apiId" >> $env:GITHUB_ENV
+          "TDESKTOP_API_HASH=$apiHash" >> $env:GITHUB_ENV
           $upstream = (Get-Content mad/UPSTREAM -Raw).Trim()
           if ($upstream -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'invalid upstream tag' }
           $build = if ($env:REQUESTED_BUILD) { $env:REQUESTED_BUILD -replace '\s', '' } else { $env:GITHUB_RUN_NUMBER }
@@ -221,8 +226,8 @@ jobs:
       - name: build and run tests
         id: tests
         env:
-          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
-          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          TDESKTOP_API_ID: ${{ env.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ env.TDESKTOP_API_HASH }}
         run: |
           python mad/build-mad.py --config Release --prepared-qt --build-number $env:MAD_BUILD --launcher $env:CCACHE_EXE --tests --jobs $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
